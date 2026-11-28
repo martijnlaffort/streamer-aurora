@@ -1,0 +1,7 @@
+{
+  "@@locale": "en",
+  "getStartedPhoneIntro": "Watch your own playlists and media server, all in one place.",
+  "@getStartedPhoneIntro": {
+    "description": "First-run screen on a phone or tablet, under the app name."
+  }
+}

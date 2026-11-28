@@ -22,6 +22,7 @@ import 'domain/models/models.dart'
 import 'data/sync/sync_trigger.dart';
 import 'features/home/home_providers.dart';
 import 'features/live/live_providers.dart' show favoriteChannelsProvider;
+import 'l10n/app_localizations.dart';
 import 'features/movies/movies_providers.dart' show isFavoriteProvider;
 
 class DawnPlayerApp extends ConsumerStatefulWidget {
@@ -262,6 +263,9 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
 
     return MaterialApp.router(
       title: 'Dawn Player',
+      // English only for now; strings live in lib/l10n/app_en.arb.
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       // On a TV every button and chip also carries the remote's cursor.
       theme: AppTheme.lightFor(tv: tv),
       darkTheme: AppTheme.darkFor(tv: tv),

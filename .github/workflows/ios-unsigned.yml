@@ -3,7 +3,9 @@ name: iOS Unsigned Build
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    # feature/streaming-focus: compile-checks the native iOS changes on every
+    # push of that branch. Drop it from this list once the branch is merged.
+    branches: [ main, feature/streaming-focus ]
 
 jobs:
   build-ios:

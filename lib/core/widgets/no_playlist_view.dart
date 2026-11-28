@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../platform/television.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../../l10n/app_localizations.dart';
 
 /// What every browse tab shows before there is a playlist or media server.
 ///
@@ -30,14 +31,16 @@ class NoPlaylistView extends StatelessWidget {
   }
 }
 
-/// The three ways in, in the order most people need them: a video already on
-/// the device, then a playlist, then a media server.
+/// The ways in: a playlist (link or file), then a media server, and on a TV
+/// pairing with a phone first. Always says the app brings no content of its
+/// own, because a first-time viewer cannot tell otherwise.
 class GetStartedOptions extends ConsumerWidget {
   const GetStartedOptions({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tv = isTelevisionOf(ref);
+    final l10n = AppLocalizations.of(context);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
       child: Column(
@@ -50,8 +53,7 @@ class GetStartedOptions extends ConsumerWidget {
           Text(
             tv
                 ? 'Pair with your phone to bring your playlists across.'
-                : 'Play the videos on this device, or a playlist or media '
-                    'server of your own.',
+                : l10n.getStartedPhoneIntro,
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary),
           ),

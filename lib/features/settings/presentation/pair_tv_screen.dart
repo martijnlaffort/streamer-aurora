@@ -7,6 +7,8 @@ import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../data/providers.dart';
+import '../../../data/sources/playlist_source.dart' show SourceException;
+import '../../../data/sync/lan_pairing.dart';
 import '../../../data/sync/pairing_service.dart';
 import '../../../data/sync/sync_providers.dart';
 import 'pair_scan_screen.dart';
@@ -34,23 +36,19 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
     super.dispose();
   }
 
-  /// [backend] is the server the television opened its session on, when a scan
-  /// told us. The claim has to land there or the TV never sees it. The payload
-  /// still carries THIS phone's sync settings, so the TV ends up syncing with
-  /// the same server the phone does.
-  Future<void> _send({String? backend}) async {
-    final config = await ref.read(syncConfigProvider.future);
-    final token = config.token?.trim() ?? '';
-    final baseUrl = config.baseUrl?.trim() ?? '';
-    if (token.isEmpty || baseUrl.isEmpty) {
-      setState(() => _error =
-          'Set up Settings → Sync on this phone first. Pairing sends those '
-          'details to your TV, so this device needs them.');
-      return;
-    }
+  /// [host] and [port] are where the television is listening, when a scan
+  /// told us. Without them the TV is found from the code itself, which carries
+  /// its address on the home network.
+  ///
+  /// Nothing has to be set up on this phone first: the playlists go straight
+  /// to the TV over the local network. Sync settings travel along only when
+  /// this phone has sync switched on, so a TV paired from a synced phone
+  /// syncs too.
+  Future<void> _send({String? host, int? port}) async {
     setState(() {
       _sending = true;
       _error = null;
+      _done = null;
     });
     try {
       // getAccounts resolves each password from the keychain, which is what
@@ -63,38 +61,48 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
         });
         return;
       }
+      final config = await ref.read(syncConfigProvider.future);
       final prefs = await ref.read(preferencesProvider.future);
-      await PairingService(baseUrl: backend ?? baseUrl).claim(
+      await LanPairingClient().send(
         code: _code.text,
-        token: token,
+        host: host,
+        port: port,
         payload: PairingPayload(
-            accounts: accounts, sync: config, tmdbApiKey: prefs.tmdbApiKey),
+          accounts: accounts,
+          sync: config.isConfigured ? config : null,
+          tmdbApiKey: prefs.tmdbApiKey,
+        ),
       );
       if (!mounted) return;
+      final playlists = accounts.length == 1
+          ? '1 playlist'
+          : '${accounts.length} playlists';
       setState(() {
-        _done = accounts.length == 1
-            ? 'Sent 1 playlist and your sync settings.'
-            : 'Sent ${accounts.length} playlists and your sync settings.';
+        _done = config.isConfigured
+            ? 'Sent $playlists and your sync settings.'
+            : 'Sent $playlists.';
         _sending = false;
       });
     } on Object catch (e) {
       if (mounted) {
         setState(() {
-          _error = '$e'.replaceFirst('SourceException: ', '');
+          _error = e is SourceException
+              ? e.message
+              : 'Could not send to your TV. Details: $e';
           _sending = false;
         });
       }
     }
   }
 
-  /// Camera path: reads the code and the backend off the television's QR and
-  /// sends straight away — nothing to type, nothing to confirm.
+  /// Camera path: reads the code and the TV's address off its QR and sends
+  /// straight away — nothing to type, nothing to confirm.
   Future<void> _scan() async {
     final result = await Navigator.of(context).push<PairScan>(
         MaterialPageRoute(builder: (_) => const PairScanScreen()));
     if (result == null || !mounted) return;
     setState(() => _code.text = result.code);
-    await _send(backend: result.backend);
+    await _send(host: result.host, port: result.port);
   }
 
   @override
@@ -194,10 +202,10 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
           ),
           const SizedBox(height: 24),
           Text(
-            'This sends your playlists — including their passwords — and your '
-            'sync token, so nothing has to be typed on the TV. They pass '
-            'through your own sync server and are deleted the moment the TV '
-            'picks them up.',
+            'Your phone and TV need to be on the same Wi-Fi. This sends your '
+            'playlists — including their passwords — straight to the TV over '
+            'your home network, so nothing has to be typed on it. Nothing goes '
+            'through the internet. If you use sync, its settings go along too.',
             style: TextStyle(
                 color: AppColors.textSecondary, fontSize: 12, height: 1.4),
           ),

@@ -3,9 +3,9 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../../core/theme/app_colors.dart';
 
-/// What a pairing QR carries: the code, and the backend the television opened
-/// its session on.
-typedef PairScan = ({String code, String? backend});
+/// What a pairing QR carries: the code, and where on the local network the
+/// television is listening.
+typedef PairScan = ({String code, String? host, int? port});
 
 /// Reads the television's pairing QR with the phone's camera.
 ///
@@ -21,11 +21,15 @@ class PairScanScreen extends StatefulWidget {
   /// The URI a television renders. Kept as a scheme URL rather than the bare
   /// code so a stranger's QR scanner shows something self-describing, and so a
   /// future deep link can open the app straight into pairing.
-  static String uriFor({required String code, required String backend}) =>
+  static String uriFor({
+    required String code,
+    required String host,
+    required int port,
+  }) =>
       Uri(
         scheme: 'dawnplayer',
         host: 'pair',
-        queryParameters: {'code': code, 'backend': backend},
+        queryParameters: {'code': code, 'host': host, 'port': '$port'},
       ).toString();
 
   /// Parses a scanned value: our URI, or a bare code someone printed.
@@ -35,11 +39,18 @@ class PairScanScreen extends StatefulWidget {
     if (uri != null && uri.scheme == 'dawnplayer' && uri.host == 'pair') {
       final code = uri.queryParameters['code']?.trim().toUpperCase();
       if (code == null || code.isEmpty) return null;
-      final backend = uri.queryParameters['backend']?.trim();
-      return (code: code, backend: (backend?.isEmpty ?? true) ? null : backend);
+      final host = uri.queryParameters['host']?.trim();
+      final port = int.tryParse(uri.queryParameters['port'] ?? '');
+      return (
+        code: code,
+        host: (host?.isEmpty ?? true) ? null : host,
+        port: port,
+      );
     }
     final bare = RegExp(r'^[A-Za-z0-9]{4,12}$');
-    if (bare.hasMatch(text)) return (code: text.toUpperCase(), backend: null);
+    if (bare.hasMatch(text)) {
+      return (code: text.toUpperCase(), host: null, port: null);
+    }
     return null;
   }
 

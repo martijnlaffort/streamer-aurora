@@ -188,7 +188,7 @@
 	     the user agrees. The prompt appears when the cast list is first opened,
 	     not at launch. _CC1AD845 is the Default Media Receiver's app id. -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Finds Chromecasts and TVs on your network so you can play on them.</string>
+	<string>Finds Chromecasts and TVs on your network so you can play on them, and sends your playlists to Dawn Player on your TV when you pair it.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_googlecast._tcp</string>

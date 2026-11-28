@@ -1,0 +1,404 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
+
+import '../sources/playlist_source.dart' show SourceException;
+import 'pairing_service.dart' show PairingPayload;
+
+/// Pairing over the home network, with no server in between.
+///
+/// The device being set up (normally the TV) opens a small HTTP listener on
+/// the local network and shows a six-character code plus a QR. The phone sends
+/// its [PairingPayload] straight to that listener. Nothing leaves the house,
+/// nothing has to be configured first, and no server of ours is in the data
+/// path — which is what the privacy policy promises, and what the earlier
+/// server-relayed pairing could only offer to people running their own sync
+/// server.
+///
+/// The code is not just a password: it also says where the TV is. It packs
+/// the last octet of the TV's IPv4 address and which of [portSlots] ports it
+/// listens on, so a phone on the same /24 network (nearly every home router)
+/// can find the TV from the code alone. The QR carries the full address, so a
+/// scan also works on networks the code cannot describe.
+abstract final class LanPairingCode {
+  /// Crockford-style: no 0/O or 1/I, since this is read across a room.
+  static const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  static const length = 6;
+
+  /// The TV listens on the first free port from [basePort].
+  static const basePort = 47470;
+  static const portSlots = 8;
+
+  /// 6 characters × 5 bits = 30 bits: 8 for the host octet, 3 for the port
+  /// slot, 19 random. With [LanPairingHost.maxWrongAttempts] guesses before the
+  /// TV closes the session, a guess succeeds about 1 time in 100,000.
+  static const secretBits = 19;
+  static const _secretMask = (1 << secretBits) - 1;
+
+  static String encode({
+    required int hostOctet,
+    required int portSlot,
+    required int secret,
+  }) {
+    if (hostOctet < 0 || hostOctet > 255) {
+      throw ArgumentError.value(hostOctet, 'hostOctet');
+    }
+    if (portSlot < 0 || portSlot >= portSlots) {
+      throw ArgumentError.value(portSlot, 'portSlot');
+    }
+    var value = (hostOctet << 22) | (portSlot << secretBits) |
+        (secret & _secretMask);
+    final chars = List<String>.filled(length, '');
+    for (var i = length - 1; i >= 0; i--) {
+      chars[i] = alphabet[value & 31];
+      value >>= 5;
+    }
+    return chars.join();
+  }
+
+  /// Upper-cases and drops spaces and dashes, so "ab3 k7q" matches "AB3K7Q".
+  static String normalize(String raw) =>
+      raw.trim().toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
+
+  static ({int hostOctet, int portSlot, int secret})? decode(String raw) {
+    final code = normalize(raw);
+    if (code.length != length) return null;
+    var value = 0;
+    for (final ch in code.split('')) {
+      final index = alphabet.indexOf(ch);
+      if (index < 0) return null;
+      value = (value << 5) | index;
+    }
+    return (
+      hostOctet: (value >> 22) & 0xFF,
+      portSlot: (value >> secretBits) & (portSlots - 1),
+      secret: value & _secretMask,
+    );
+  }
+}
+
+/// This device's usable IPv4 addresses, best first.
+///
+/// Private (RFC 1918) addresses only. Ranked so the home network comes before
+/// a VPN tunnel: a phone running a VPN still has its Wi-Fi address, and that
+/// is the one the TV shares.
+Future<List<InternetAddress>> localNetworkAddresses() async {
+  final List<NetworkInterface> interfaces;
+  try {
+    interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+      includeLinkLocal: false,
+    );
+  } on Object {
+    return const [];
+  }
+  final scored = <(int, InternetAddress)>[];
+  for (final iface in interfaces) {
+    final name = iface.name.toLowerCase();
+    for (final address in iface.addresses) {
+      if (!isPrivateIPv4(address)) continue;
+      var score = 0;
+      if (RegExp(r'wlan|wifi|wi-fi|^en\d|^eth').hasMatch(name)) score += 2;
+      if (RegExp(r'tun|tap|ppp|wg|nord|vpn|ipsec|rmnet|pdp').hasMatch(name)) {
+        score -= 3;
+      }
+      if (address.rawAddress[0] == 192) score += 1;
+      scored.add((score, address));
+    }
+  }
+  scored.sort((a, b) => b.$1.compareTo(a.$1));
+  return [for (final (_, address) in scored) address];
+}
+
+bool isPrivateIPv4(InternetAddress address) {
+  if (address.type != InternetAddressType.IPv4) return false;
+  final b = address.rawAddress;
+  return b[0] == 10 ||
+      (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+      (b[0] == 192 && b[1] == 168);
+}
+
+const _pairPath = '/dawnplayer/pair';
+const _maxBodyBytes = 2 * 1024 * 1024;
+
+/// The receiving side: listens on the local network for one payload.
+class LanPairingHost {
+  LanPairingHost({Random? random}) : _random = random ?? Random.secure();
+
+  /// Wrong codes accepted before the session closes, so the 19-bit secret
+  /// cannot be guessed by trying them all.
+  static const maxWrongAttempts = 5;
+
+  final Random _random;
+  final _received = Completer<PairingPayload>();
+  HttpServer? _server;
+  int _wrongAttempts = 0;
+
+  late final String code;
+  late final InternetAddress address;
+  late final int port;
+
+  /// Completes with the phone's payload, or with a [SourceException] when too
+  /// many wrong codes were tried.
+  Future<PairingPayload> get received => _received.future;
+
+  /// Opens the listener. [advertise] overrides the address the code describes
+  /// (tests use loopback); normally it is this device's home-network address.
+  Future<void> start({InternetAddress? advertise}) async {
+    final InternetAddress target;
+    if (advertise != null) {
+      target = advertise;
+    } else {
+      final candidates = await localNetworkAddresses();
+      if (candidates.isEmpty) {
+        throw const SourceException(
+            'This device is not connected to a network. Connect it to your '
+            'home Wi-Fi and try again.');
+      }
+      target = candidates.first;
+    }
+
+    HttpServer? server;
+    var slot = 0;
+    for (; slot < LanPairingCode.portSlots; slot++) {
+      try {
+        server = await HttpServer.bind(
+            InternetAddress.anyIPv4, LanPairingCode.basePort + slot);
+        break;
+      } on SocketException {
+        continue;
+      }
+    }
+    if (server == null) {
+      throw const SourceException(
+          'Could not open pairing on this device. Restart the app and try '
+          'again.');
+    }
+
+    _server = server;
+    address = target;
+    port = server.port;
+    code = LanPairingCode.encode(
+      hostOctet: target.rawAddress[3],
+      portSlot: slot,
+      secret: _random.nextInt(1 << LanPairingCode.secretBits),
+    );
+    server.listen(_handle, onError: (Object _) {});
+  }
+
+  Future<void> close() async {
+    final server = _server;
+    _server = null;
+    await server?.close(force: true);
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final response = request.response;
+    response.headers.contentType = ContentType.json;
+    try {
+      if (request.uri.path != _pairPath) {
+        return _reply(response, HttpStatus.notFound, 'Not found');
+      }
+      if (request.method == 'GET') {
+        // Lets a phone confirm it found a Dawn Player and not something else
+        // that happens to listen on this port.
+        response.statusCode = HttpStatus.ok;
+        response.write(jsonEncode({'app': 'dawnplayer', 'v': 1}));
+        return;
+      }
+      if (request.method != 'POST') {
+        return _reply(response, HttpStatus.methodNotAllowed, 'Use POST');
+      }
+      if (_received.isCompleted) {
+        return _reply(response, HttpStatus.gone,
+            'Pairing on the TV has already finished.');
+      }
+
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in request) {
+        bytes.add(chunk);
+        if (bytes.length > _maxBodyBytes) {
+          return _reply(
+              response, HttpStatus.requestEntityTooLarge, 'Too large');
+        }
+      }
+      final body = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (body is! Map) {
+        return _reply(response, HttpStatus.badRequest, 'Bad request');
+      }
+
+      final sent = LanPairingCode.normalize('${body['code'] ?? ''}');
+      if (sent != code) {
+        _wrongAttempts++;
+        await _reply(response, HttpStatus.forbidden,
+            'That code does not match the one on your TV.');
+        if (_wrongAttempts >= maxWrongAttempts && !_received.isCompleted) {
+          _received.completeError(const SourceException(
+              'Too many wrong codes were tried. Start pairing again.'));
+        }
+        return;
+      }
+
+      final rawPayload = body['payload'];
+      if (rawPayload is! Map) {
+        return _reply(response, HttpStatus.badRequest, 'Missing payload');
+      }
+      final payload = PairingPayload.fromJson(
+          rawPayload.cast<String, dynamic>(), DateTime.now().toUtc());
+
+      // Answer first, so the phone sees success before this side tears the
+      // listener down.
+      response.statusCode = HttpStatus.ok;
+      response.write(jsonEncode({'ok': true}));
+      await response.close();
+      if (!_received.isCompleted) _received.complete(payload);
+      return;
+    } on FormatException {
+      return _reply(response, HttpStatus.badRequest, 'Bad request');
+    } on Object {
+      return _reply(response, HttpStatus.internalServerError, 'Failed');
+    } finally {
+      try {
+        await response.close();
+      } on Object {
+        // Already closed above, or the phone hung up.
+      }
+    }
+  }
+
+  Future<void> _reply(HttpResponse response, int status, String message) async {
+    response.statusCode = status;
+    response.write(jsonEncode({'message': message}));
+  }
+}
+
+/// The sending side: delivers a payload to a TV on the same network.
+class LanPairingClient {
+  LanPairingClient({
+    Future<List<String>> Function()? localPrefixes,
+    this.connectTimeout = const Duration(seconds: 4),
+  }) : _localPrefixes = localPrefixes ?? _defaultPrefixes;
+
+  final Future<List<String>> Function() _localPrefixes;
+  final Duration connectTimeout;
+
+  static Future<List<String>> _defaultPrefixes() async {
+    final addresses = await localNetworkAddresses();
+    return {
+      for (final a in addresses)
+        a.address.substring(0, a.address.lastIndexOf('.')),
+    }.toList();
+  }
+
+  /// Sends [payload] to the TV showing [code].
+  ///
+  /// [host] and [port] come from a scanned QR; without them the TV is found
+  /// from the code and this device's own network prefix.
+  Future<void> send({
+    required String code,
+    required PairingPayload payload,
+    String? host,
+    int? port,
+  }) async {
+    final normalized = LanPairingCode.normalize(code);
+    final targets = <(String, int)>[];
+    if (host != null && host.isNotEmpty && port != null) {
+      targets.add((host, port));
+    }
+    final decoded = LanPairingCode.decode(normalized);
+    if (decoded == null && targets.isEmpty) {
+      throw const SourceException(
+          'That code does not look right. Check the code on your TV.');
+    }
+    if (decoded != null) {
+      final targetPort = LanPairingCode.basePort + decoded.portSlot;
+      for (final prefix in await _localPrefixes()) {
+        final candidate = ('$prefix.${decoded.hostOctet}', targetPort);
+        if (!targets.contains(candidate)) targets.add(candidate);
+      }
+    }
+    if (targets.isEmpty) {
+      throw const SourceException(
+          'This phone is not connected to Wi-Fi. Connect it to the same '
+          'network as your TV and try again.');
+    }
+
+    final body = jsonEncode({'code': normalized, 'payload': payload.toJson()});
+    for (final (targetHost, targetPort) in targets) {
+      final result = await _post(targetHost, targetPort, body);
+      switch (result) {
+        case _Sent():
+          return;
+        case _Rejected(:final message):
+          // We reached a TV and it said no; another address will not help.
+          throw SourceException(message);
+        case _Unreachable():
+          continue;
+      }
+    }
+    throw const SourceException(
+        'Could not reach your TV. Check that it still shows the pairing code '
+        'and that both devices are on the same Wi-Fi. If your phone asked '
+        'about finding devices on your local network, allow it and try '
+        'again.');
+  }
+
+  Future<_PostResult> _post(String host, int port, String body) async {
+    final client = HttpClient()..connectionTimeout = connectTimeout;
+    try {
+      final request = await client.postUrl(
+          Uri(scheme: 'http', host: host, port: port, path: _pairPath));
+      request.headers.contentType = ContentType.json;
+      request.write(body);
+      final response =
+          await request.close().timeout(const Duration(seconds: 15));
+      final text = await utf8.decodeStream(response);
+      String? message;
+      try {
+        final json = jsonDecode(text);
+        if (json is Map && json['message'] is String) {
+          message = json['message'] as String;
+        }
+      } on FormatException {
+        // Not one of ours.
+      }
+      switch (response.statusCode) {
+        case HttpStatus.ok:
+          return const _Sent();
+        case HttpStatus.forbidden:
+          return _Rejected(
+              message ?? 'That code does not match the one on your TV.');
+        case HttpStatus.gone:
+          return _Rejected(message ??
+              'Pairing on the TV has closed. Start again on your TV.');
+        default:
+          // Something else answered on this address and port.
+          return const _Unreachable();
+      }
+    } on Object {
+      return const _Unreachable();
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+sealed class _PostResult {
+  const _PostResult();
+}
+
+class _Sent extends _PostResult {
+  const _Sent();
+}
+
+class _Rejected extends _PostResult {
+  const _Rejected(this.message);
+  final String message;
+}
+
+class _Unreachable extends _PostResult {
+  const _Unreachable();
+}

@@ -9,6 +9,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
+import '../../../data/sync/lan_pairing.dart';
 import '../../../data/sync/pairing_service.dart';
 import '../../../data/sync/sync_providers.dart';
 import '../../home/home_providers.dart';
@@ -16,8 +17,10 @@ import 'pair_scan_screen.dart';
 
 /// The receiving side of pairing — normally the TV.
 ///
-/// Shows a short code and waits for a configured phone to send its playlists
-/// and sync settings, so nothing has to be typed on a remote.
+/// Shows a short code and a QR, and waits for a phone on the same Wi-Fi to
+/// send its playlists (and sync settings, if it uses sync) straight to this
+/// device — no server in between and nothing typed on a remote. See
+/// [LanPairingHost].
 class PairDeviceScreen extends ConsumerStatefulWidget {
   const PairDeviceScreen({super.key});
 
@@ -26,107 +29,83 @@ class PairDeviceScreen extends ConsumerStatefulWidget {
 }
 
 class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
-  /// Where to open the pairing session.
-  ///
-  /// **Empty by default, and it must stay that way in anything shipped.** This
-  /// used to default to the project's own backend so a television never had to
-  /// type a URL — which meant a store build opened a session on a server the
-  /// developer runs, before the user had chosen any server at all. The privacy
-  /// policy says "no server of ours in the data path" and lists every
-  /// destination as one the user configured; a silent relay is neither, and no
-  /// amount of "it is only an IP address and a session row" makes that sentence
-  /// true again.
-  ///
-  /// It also produced a dead end: a stranger opening this screen got a code
-  /// their phone could never claim, because the phone posts to *its* configured
-  /// server, not to ours.
-  ///
-  /// Still overridable at build time — `--dart-define=DAWN_SYNC_URL=...` — for
-  /// personal builds against a known backend. Do not add it to
-  /// `ios-release.yml`.
-  static const _bakedBaseUrl = String.fromEnvironment('DAWN_SYNC_URL');
+  /// How long a code stays valid. Long enough to find the phone and open the
+  /// app; short enough that a code left on screen does not stay guessable.
+  static const _lifetime = Duration(minutes: 10);
 
-  final _baseUrl = TextEditingController();
-  PairingSession? _session;
-  Timer? _poll;
+  LanPairingHost? _host;
+  Timer? _expiry;
   Object? _error;
   bool _starting = false;
   String? _done;
 
-  /// The user chose to type a server after the baked-in one failed.
-  bool _manualEntry = false;
+  /// Whether the phone's sync settings came along, which decides what the
+  /// success screen promises.
+  bool _syncOn = false;
 
   @override
   void initState() {
     super.initState();
-    _baseUrl.text = _bakedBaseUrl;
-    // Prefer an already-configured backend, then the build-time default. Only
-    // ask when we have neither.
-    ref.read(syncConfigProvider.future).then((config) {
-      if (!mounted) return;
-      final existing = config.baseUrl?.trim() ?? '';
-      if (existing.isNotEmpty && existing != 'https://') {
-        _baseUrl.text = existing;
-      }
-      if (_baseUrl.text.trim().isNotEmpty) _start();
-    });
+    _start();
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
-    _baseUrl.dispose();
+    _expiry?.cancel();
+    _host?.close();
     super.dispose();
   }
 
   Future<void> _start() async {
-    final base = _baseUrl.text.trim();
-    if (base.isEmpty) return;
+    _expiry?.cancel();
+    await _host?.close();
+    _host = null;
+    if (!mounted) return;
     setState(() {
-      _manualEntry = false;
       _starting = true;
       _error = null;
       _done = null;
     });
+    final host = LanPairingHost();
     try {
-      final service = PairingService(baseUrl: base);
-      final session = await service.open();
-      if (!mounted) return;
-      setState(() {
-        _session = session;
-        _starting = false;
-      });
-      // Every three seconds: slow enough to sit inside the server's poll
-      // budget, fast enough that pairing feels immediate once the phone sends.
-      _poll?.cancel();
-      _poll = Timer.periodic(
-          const Duration(seconds: 3), (_) => _check(service, session));
+      await host.start();
     } on Object catch (e) {
+      await host.close();
       if (mounted) setState(() => (_error = e, _starting = false));
-    }
-  }
-
-  Future<void> _check(PairingService service, PairingSession session) async {
-    // Two failure points, told apart on screen. ErrorView shows a
-    // SourceException's message verbatim and reduces anything else to a
-    // generic line, which sent a television back to "Can't load this right
-    // now" with no way to tell whether the phone's settings never arrived, could
-    // not be read, or arrived and could not be saved on this device.
-    PairingPayload? payload;
-    try {
-      payload = await service.collect(session, DateTime.now().toUtc());
-    } on Object catch (e) {
-      _poll?.cancel();
-      if (mounted) {
-        setState(() => _error = e is SourceException
-            ? e
-            : SourceException(
-                'Could not read what your phone sent. Details: $e', e));
-      }
       return;
     }
-    if (payload == null || !mounted) return;
-    _poll?.cancel();
+    if (!mounted) {
+      await host.close();
+      return;
+    }
+    setState(() {
+      _host = host;
+      _starting = false;
+    });
+    _expiry = Timer(_lifetime, () {
+      if (!identical(_host, host)) return;
+      host.close();
+      if (mounted) {
+        setState(() => _error = const SourceException(
+            'This pairing code has expired. Start again.'));
+      }
+    });
+    // Typed as void so the error handler may return nothing.
+    host.received.then<void>(
+      (payload) => _received(host, payload),
+      onError: (Object e) {
+        if (!identical(_host, host)) return;
+        _expiry?.cancel();
+        host.close();
+        if (mounted) setState(() => _error = e);
+      },
+    );
+  }
+
+  Future<void> _received(LanPairingHost host, PairingPayload payload) async {
+    if (!identical(_host, host)) return;
+    _expiry?.cancel();
+    await host.close();
     try {
       await _apply(payload);
     } on Object catch (e) {
@@ -190,6 +169,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     ref.invalidate(myListProvider);
     if (!mounted) return;
     setState(() {
+      _syncOn = sync?.token?.isNotEmpty ?? false;
       final n = payload.accounts.length;
       _done = 'Paired. ${n == 1 ? '1 playlist' : '$n playlists'} added'
           '${sync?.token?.isNotEmpty ?? false ? ', sync switched on' : ''}'
@@ -219,58 +199,21 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           Text(_done!, textAlign: TextAlign.center, style: AppTypography.title),
           const SizedBox(height: 8),
           Text(
-            'Your watch history and My List will fill in automatically over the '
-            'next moment, and stay in sync from now on.',
+            _syncOn
+                ? 'Your watch history and My List will fill in automatically '
+                    'over the next moment, and stay in sync from now on.'
+                : 'Your playlists are on this device now.',
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary),
           ),
         ],
       );
     }
-    if (_error != null && !_manualEntry) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(child: ErrorView(error: _error!, onRetry: _start)),
-          const SizedBox(height: 8),
-          // Escape hatch: with a backend baked in, the field below is otherwise
-          // unreachable, which would make a moved or unreachable server a dead
-          // end on a device that cannot easily be typed into.
-          TextButton(
-            onPressed: () => setState(() {
-              _manualEntry = true;
-              _error = null;
-            }),
-            child: const Text('Use a different server'),
-          ),
-        ],
-      );
+    if (_error != null) {
+      return ErrorView(error: _error!, onRetry: _start);
     }
-    if (_manualEntry ||
-        (_baseUrl.text.trim().isEmpty && _session == null && !_starting)) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('Where does your sync server live?',
-              style: TextStyle(color: AppColors.textSecondary)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _baseUrl,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Backend URL',
-              hintText: 'https://sync.example.com',
-            ),
-            onSubmitted: (_) => _start(),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: _start, child: const Text('Continue')),
-        ],
-      );
-    }
-    if (_starting || _session == null) {
+    final host = _host;
+    if (_starting || host == null) {
       return CircularProgressIndicator(color: AppColors.accent);
     }
     return Column(
@@ -281,10 +224,10 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
         const SizedBox(height: 4),
         Text('Settings → Set up a TV', style: AppTypography.title),
         const SizedBox(height: 28),
-        // The QR carries the code AND the backend, so a scan pairs in one step
-        // with nothing typed on either device. The code stays underneath for a
-        // phone with no camera - and because a six-character code read across
-        // a room is still the fallback that always works.
+        // The QR carries the code AND this device's address on the home
+        // network, so a scan pairs in one step with nothing typed on either
+        // device. The code stays underneath for a phone with no camera — it
+        // carries enough of the address to find this device on its own.
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -293,8 +236,9 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           ),
           child: QrImageView(
             data: PairScanScreen.uriFor(
-              code: _session!.code,
-              backend: _baseUrl.text.trim(),
+              code: host.code,
+              host: host.address.address,
+              port: host.port,
             ),
             size: 200,
             backgroundColor: Colors.white,
@@ -312,7 +256,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           ),
           child: Text(
             // Spaced out: this is read across a room and typed on a phone.
-            _session!.code.split('').join(' '),
+            host.code.split('').join(' '),
             style: TextStyle(
               fontSize: 44,
               fontWeight: FontWeight.w700,
@@ -336,7 +280,10 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        Text('The code expires in 10 minutes.',
+        Text(
+            'Your phone must be on the same Wi-Fi as this TV. '
+            'The code expires in 10 minutes.',
+            textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
       ],
     );

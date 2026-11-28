@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
 import 'core/platform/screen_orientation.dart';
+import 'data/local/legacy_local_files.dart';
 import 'tour/screenshot_tour.dart';
 
 void main() {
@@ -25,6 +26,9 @@ void main() {
   // awaited: TV detection is a platform call, and nothing needs to wait for
   // the answer before the first frame.
   unawaited(applyAppOrientation());
+  // Leftovers from when Dawn Player played video files from the device. Off
+  // the critical path, and a no-op once they are gone.
+  unawaited(removeLegacyLocalFiles());
 
   // A screenshot build drives itself (see lib/tour/screenshot_tour.dart). It
   // needs a handle on the providers from outside the widget tree, so the

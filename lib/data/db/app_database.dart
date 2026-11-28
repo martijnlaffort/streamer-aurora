@@ -4,6 +4,7 @@ import 'package:drift_flutter/drift_flutter.dart';
 
 import '../../core/matching/channel_variant.dart';
 import '../../domain/models/discovery.dart' show DiscoveryKind;
+import '../../domain/models/content_key.dart' show kLegacyLocalAccountId;
 import '../../domain/models/enums.dart';
 
 part 'app_database.g.dart';
@@ -558,7 +559,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.open() : super(driftDatabase(name: 'aurora'));
 
   @override
-  int get schemaVersion => 21;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -709,6 +710,11 @@ class AppDatabase extends _$AppDatabase {
             await m.addColumn(
                 preferencesTable, preferencesTable.showPlaybackStats);
           }
+          // v22: Dawn Player no longer plays video files from the device.
+          // Their resume points and favourites were stored under the pseudo
+          // account `local`; nothing can open those files any more, so the
+          // rows go. No table changes.
+          if (from < 22) await _deleteLocalFileRows();
         },
         beforeOpen: (details) async {
           // Indexes for the hot catalog queries. Without them every Home rail
@@ -752,6 +758,24 @@ class AppDatabase extends _$AppDatabase {
               '${details.wasCreated ? ' (new)' : ''}');
         },
       );
+
+  /// v22: deletes watch progress and favourites for files on this device
+  /// (content keys `local:<type>:<id>`, see [kLegacyLocalAccountId]).
+  ///
+  /// An exact prefix test rather than LIKE, which is case-insensitive and
+  /// treats `_` as a wildcard.
+  Future<void> _deleteLocalFileRows() async {
+    const prefix = '$kLegacyLocalAccountId:';
+    for (final (table, column) in [
+      (watchProgressTable.actualTableName, watchProgressTable.contentKey.name),
+      (favoritesTable.actualTableName, favoritesTable.contentKey.name),
+    ]) {
+      await customStatement(
+        'DELETE FROM "$table" WHERE substr("$column", 1, ?) = ?',
+        [prefix.length, prefix],
+      );
+    }
+  }
 
   /// Fills in the v13 variant columns for channels cached before they existed.
   ///

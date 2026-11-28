@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/matching/title_match.dart';
 import '../../core/rotation.dart';
 import '../../core/seasonal.dart';
-import '../../data/local/local_files_repository.dart' show LocalFile;
 import '../../data/providers.dart';
 import '../../data/repositories/discovery_repository.dart';
 import '../../core/matching/title_label.dart';
@@ -20,8 +19,6 @@ class ContinueEntry {
     required this.streamRef,
     this.subtitle,
     this.imageUrl,
-    this.localFile,
-    this.available = true,
   });
 
   final WatchProgress progress;
@@ -31,17 +28,8 @@ class ContinueEntry {
   final String? subtitle;
   final String? imageUrl;
 
-  /// Where the "Details" action goes ('/movie/:id' or '/series/:id'). Null for
-  /// a file on this device, which has no detail page.
-  final String? route;
-
-  /// Set when this is a file on this device rather than a catalogue title.
-  final LocalFile? localFile;
-
-  /// False for a file that can no longer be opened from here: one another app
-  /// shared for a single session, or one that was moved or deleted. Its card
-  /// says to open it again rather than failing when tapped.
-  final bool available;
+  /// Where the "Details" action goes ('/movie/:id' or '/series/:id').
+  final String route;
 
   /// Everything needed to start playing without a detour via the detail page.
   /// Tapping this row should resume — two extra taps to get back into
@@ -58,44 +46,10 @@ class ContinueEntry {
 /// Everything the Home screen renders, resolved in one pass from the cached
 /// catalog (reads are DB-backed; the repository handles TTL refreshes).
 class HomeData {
-  const HomeData({
-    required this.continueWatching,
-    this.hasSource = true,
-  });
+  const HomeData({required this.continueWatching});
 
-  /// Continue Watching (PRD §8.9): movies, series and files on this device,
-  /// most-recent first.
+  /// Continue Watching (PRD §8.9): movies and series, most-recent first.
   final List<ContinueEntry> continueWatching;
-
-  /// Whether a playlist or media server is active. Without one Home is the
-  /// getting-started page, with any part-watched files above it.
-  final bool hasSource;
-}
-
-/// What a file that can no longer be opened from Continue Watching says.
-const kOpenFileAgain = 'Open the file again to continue';
-
-/// Part-watched files on this device, as Continue Watching cards.
-Future<List<ContinueEntry>> _localContinueEntries(Ref ref) async {
-  final files = await ref.watch(localFilesProvider.future);
-  final progressRepo = ref.watch(watchProgressRepositoryProvider);
-  final platform = ref.watch(localMediaPlatformProvider);
-  final entries = <ContinueEntry>[];
-  for (final file in files) {
-    final p = await progressRepo.get(file.contentKey);
-    if (p == null || p.completed || p.positionSeconds <= 0) continue;
-    final available = await platform.isAvailable(file.ref);
-    entries.add(ContinueEntry(
-      progress: p,
-      title: file.title,
-      subtitle: available ? 'On this device' : kOpenFileAgain,
-      route: null,
-      streamRef: file.streamRef,
-      localFile: file,
-      available: available,
-    ));
-  }
-  return entries;
 }
 
 const _railLength = 15;
@@ -239,10 +193,8 @@ final heroBackdropProvider =
 
 final homeDataProvider = FutureProvider<HomeData?>((ref) async {
   final account = await ref.watch(activeAccountProvider.future);
-  final local = await _localContinueEntries(ref);
-  if (account == null) {
-    return HomeData(continueWatching: local, hasSource: false);
-  }
+  // No playlist or media server: Home is the getting-started page.
+  if (account == null) return null;
   final catalog = ref.watch(catalogRepositoryProvider);
 
   // Continue Watching (PRD §8.9): movies play directly; episodes resolve back
@@ -345,13 +297,8 @@ final homeDataProvider = FutureProvider<HomeData?>((ref) async {
   // tabs, which are now category-first — Home linking to six arbitrary
   // categories was both redundant and the thing that made every cold start
   // refresh six categories before it could paint.
-  // Files on this device sit in the same row, in the same most-recent-first
-  // order: to the viewer it is all "things I was half-way through".
-  final merged = [...continueWatching, ...local]
-    ..sort((a, b) => b.progress.updatedAt.compareTo(a.progress.updatedAt));
-  if (merged.length > 20) merged.removeRange(20, merged.length);
-  debugPrint('[dawn] home ready: ${merged.length} to continue');
-  return HomeData(
-    continueWatching: merged,
-  );
+  // Already most-recent first: progress is read in updatedAt order, and a
+  // queued next episode keeps the stamp of the one it follows.
+  debugPrint('[dawn] home ready: ${continueWatching.length} to continue');
+  return HomeData(continueWatching: continueWatching);
 });

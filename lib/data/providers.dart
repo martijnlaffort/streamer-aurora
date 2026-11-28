@@ -2,13 +2,11 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../core/language/content_language.dart';
 import '../domain/models/models.dart';
 import 'db/app_database.dart';
 import 'db/credential_store.dart';
-import 'local/local_files_repository.dart';
 import 'local/local_media_platform.dart';
 import 'notifications/reminder_service.dart';
 import 'repositories/account_repository.dart';
@@ -171,16 +169,10 @@ final watchProgressRepositoryProvider = Provider<WatchProgressRepository>(
           onChanged: () => ref.read(syncTriggerProvider).ping(),
         ));
 
-/// The device's own files: picker, "Open in Dawn Player", re-opening later.
+/// Playlist and subtitle pickers, and playlists opened in Dawn Player from
+/// elsewhere.
 final localMediaPlatformProvider =
     Provider<LocalMediaPlatform>((ref) => MethodChannelLocalMedia());
-
-final localFilesRepositoryProvider = Provider<LocalFilesRepository>(
-    (ref) => LocalFilesRepository(directory: getApplicationSupportDirectory));
-
-/// Files opened on this device, most recent first. Invalidate after opening.
-final localFilesProvider = FutureProvider<List<LocalFile>>(
-    (ref) => ref.watch(localFilesRepositoryProvider).all());
 
 /// Whether the active source carries live streams at all.
 ///

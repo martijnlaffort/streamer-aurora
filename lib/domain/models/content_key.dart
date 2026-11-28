@@ -42,3 +42,15 @@ String accountIdOfContentKey(String contentKey) =>
     id: parts.sublist(2).join(':'),
   );
 }
+
+/// The account id that files on the device were stored under, before Dawn
+/// Player stopped playing local files (schema v22 deletes their rows).
+///
+/// Still recognised so that a device that has not updated yet cannot sync
+/// those rows back in: they would point at files nothing can open any more.
+const kLegacyLocalAccountId = 'local';
+
+/// Whether [contentKey] belongs to a file on a device (see
+/// [kLegacyLocalAccountId]).
+bool isLegacyLocalContentKey(String contentKey) =>
+    accountIdOfContentKey(contentKey) == kLegacyLocalAccountId;

@@ -4,7 +4,6 @@ import '../repositories/favorites_repository.dart';
 import '../repositories/preferences_repository.dart';
 import '../repositories/sync_backend.dart';
 import '../db/app_database.dart' show CatalogOverrideRow;
-import '../local/local_files_repository.dart' show kLocalAccountId;
 import '../repositories/catalog_overrides_repository.dart';
 import '../repositories/watch_progress_repository.dart';
 import 'sync_config.dart' show SyncStateStore;
@@ -162,6 +161,8 @@ class SyncService {
     var applied = 0;
     final seriesIds = <String>{};
     for (final r in remote) {
+      // A file on some device, pushed by one that has not updated yet.
+      if (isLegacyLocalContentKey(r.contentKey)) continue;
       if (r.seriesId != null) seriesIds.add(r.seriesId!);
       final local = await _progressRepo.get(r.contentKey);
       if (local == null || r.updatedAt.isAfter(local.updatedAt)) {
@@ -174,17 +175,17 @@ class SyncService {
 
   Future<int> _pushDirtyProgress() async {
     final all = await _progressRepo.unsyncedEntries();
-    // A file on this device is reachable from this device only, so its
-    // progress stays here. Marked synced anyway, or it would be re-read as
-    // dirty on every run.
+    // Rows for files on a device never leave it. Schema v22 deletes them, so
+    // this only guards against one written before that ran. Marked synced
+    // anyway, or it would be re-read as dirty on every run.
     final deviceOnly = [
       for (final e in all)
-        if (accountIdOfContentKey(e.contentKey) == kLocalAccountId) e,
+        if (isLegacyLocalContentKey(e.contentKey)) e,
     ];
     if (deviceOnly.isNotEmpty) await _progressRepo.markSynced(deviceOnly);
     final unsynced = [
       for (final e in all)
-        if (accountIdOfContentKey(e.contentKey) != kLocalAccountId) e,
+        if (!isLegacyLocalContentKey(e.contentKey)) e,
     ];
     if (unsynced.isEmpty) return 0;
     // Tag episode entries with their series id so the receiving device can

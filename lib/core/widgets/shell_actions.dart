@@ -2,11 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../data/providers.dart' show localMediaPlatformProvider;
-import '../../features/local/local_playback.dart';
 import '../platform/television.dart';
 
-/// Open a file, Search and Settings, as app-bar actions on the phone.
+/// Search and Settings, as app-bar actions on the phone.
 ///
 /// The bottom bar carries the places content lives; these are tools, and
 /// with seven destinations the bar had stopped being readable. Top-right is
@@ -31,12 +29,6 @@ class ShellActions extends ConsumerWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         ...extra,
-        if (ref.watch(localMediaPlatformProvider).isSupported)
-          IconButton(
-            tooltip: 'Open a video file',
-            icon: const Icon(Icons.video_file_outlined),
-            onPressed: () => pickAndPlayVideo(context, ref),
-          ),
         IconButton(
           tooltip: 'Search',
           icon: const Icon(Icons.search),

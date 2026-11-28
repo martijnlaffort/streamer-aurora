@@ -34,7 +34,7 @@ class MainActivity : FlutterActivity() {
         }
         cast = CastBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         localMedia = LocalMediaBridge(this, flutterEngine.dartExecutor.binaryMessenger).also {
-            // The file that launched the app, if one did.
+            // The playlist that launched the app, if one did.
             it.handleIntent(intent)
         }
     }

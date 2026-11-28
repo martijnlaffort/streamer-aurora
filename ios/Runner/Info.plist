@@ -78,37 +78,18 @@
 		<string>audio</string>
 	</array>
 
-	<!-- Files on this device. Videos open IN PLACE (no copy of a film the size
-	     of the disk), which is what LSSupportsOpeningDocumentsInPlace allows;
-	     LocalMediaBridge in AppDelegate.swift keeps a bookmark so the file can be
-	     resumed after a restart. "Alternate": we never claim to be the default
-	     app for these types. -->
+	<!-- Playlist files (.m3u and .m3u8: public.m3u-playlist covers both) can be
+	     opened in Dawn Player from Files or another app. Nothing else: the app
+	     does not play video files from the device. "Alternate": we never claim
+	     to be the default app for playlists.
+	     LSSupportsOpeningDocumentsInPlace is declared, and false, because App
+	     Store Connect warns (ITMS-90737) when an app with document types leaves
+	     it out. False means iOS gives us a copy; LocalMediaBridge copies it into
+	     Application Support and deletes iOS's copy. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<true/>
+	<false/>
 	<key>CFBundleDocumentTypes</key>
 	<array>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>Video</string>
-			<key>CFBundleTypeRole</key>
-			<string>Viewer</string>
-			<key>LSHandlerRank</key>
-			<string>Alternate</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>public.movie</string>
-				<string>public.mpeg-4</string>
-				<string>com.apple.quicktime-movie</string>
-				<string>com.apple.m4v-video</string>
-				<string>public.avi</string>
-				<string>public.mpeg</string>
-				<string>public.mpeg-2-video</string>
-				<string>public.mpeg-2-transport-stream</string>
-				<string>public.avchd-mpeg-2-transport-stream</string>
-				<string>org.matroska.mkv</string>
-				<string>org.webmproject.webm</string>
-			</array>
-		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
 			<string>Playlist</string>
@@ -120,53 +101,6 @@
 			<array>
 				<string>public.m3u-playlist</string>
 			</array>
-		</dict>
-	</array>
-	<!-- Containers iOS does not declare itself. Imported, not exported: we do
-	     not own these formats, we only open them. -->
-	<key>UTImportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>org.matroska.mkv</string>
-			<key>UTTypeDescription</key>
-			<string>Matroska video</string>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.movie</string>
-			</array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>mkv</string>
-				</array>
-				<key>public.mime-type</key>
-				<array>
-					<string>video/x-matroska</string>
-				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>org.webmproject.webm</string>
-			<key>UTTypeDescription</key>
-			<string>WebM video</string>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.movie</string>
-			</array>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>webm</string>
-				</array>
-				<key>public.mime-type</key>
-				<array>
-					<string>video/webm</string>
-				</array>
-			</dict>
 		</dict>
 	</array>
 	<!-- UIFileSharingEnabled is deliberately NOT set: it would publish the

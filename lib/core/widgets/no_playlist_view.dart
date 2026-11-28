@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../data/providers.dart' show localMediaPlatformProvider;
-import '../../features/local/local_playback.dart';
 import '../platform/television.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -40,7 +38,6 @@ class GetStartedOptions extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tv = isTelevisionOf(ref);
-    final files = !tv && ref.watch(localMediaPlatformProvider).isSupported;
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
       child: Column(
@@ -68,17 +65,9 @@ class GetStartedOptions extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
           ],
-          if (files) ...[
-            FilledButton.icon(
-              onPressed: () => pickAndPlayVideo(context, ref),
-              icon: const Icon(Icons.video_file_outlined),
-              label: const Text('Open a video file'),
-            ),
-            const SizedBox(height: 8),
-          ],
           _option(
             context,
-            primary: !tv && !files,
+            primary: !tv,
             icon: Icons.playlist_add,
             label: 'Add a playlist link or file',
             onPressed: () => context.push('/accounts/add?kind=playlist'),

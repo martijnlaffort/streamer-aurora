@@ -1,9 +1,23 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'local_files_repository.dart' show localFileId;
 import 'local_media_platform.dart';
+
+/// Stable identity for a picked file: its name and size, not its path.
+///
+/// The same playlist picked twice arrives under two different temporary paths,
+/// but it is the same file to a person — so it gets the same stored name, and
+/// with it the same account id. Do NOT change this: every imported playlist's
+/// file name, and so its account, was derived from it.
+@visibleForTesting
+String pickedFileId({required String name, int? sizeBytes}) {
+  final digest = sha256.convert(utf8.encode('$name|${sizeBytes ?? ''}'));
+  return digest.toString().substring(0, 20);
+}
 
 /// Marks a playlist stored inside the app, relative to its support directory.
 ///
@@ -34,7 +48,7 @@ Future<String> importPlaylistFile(LocalMediaPick pick,
   // Prefixed with the file's identity so two different "playlist.m3u" files do
   // not overwrite each other, while the same file imported twice lands on the
   // same name (and so the same account).
-  final id = localFileId(name: pick.name, sizeBytes: pick.sizeBytes);
+  final id = pickedFileId(name: pick.name, sizeBytes: pick.sizeBytes);
   final fileName = '${id.substring(0, 8)}-$safeName';
   await File(pick.path).copy('${dir.path}/$fileName');
   return '${kAppFilePrefix}playlists/$fileName';

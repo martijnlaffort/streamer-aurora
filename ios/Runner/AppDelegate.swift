@@ -635,17 +635,17 @@ final class ChromecastController: NSObject, GCKDiscoveryManagerListener,
   }
 }
 
-// MARK: - Files on this device
+// MARK: - Playlist and subtitle files
 
-/// The device's own files, over `dawnplayer/local_media` (methods) and
-/// `dawnplayer/local_media/opened` (files opened in the app from Files, a share
-/// sheet or "Open in"). The Android side is in MainActivity.kt.
+/// Small files picked in the app or opened in it from elsewhere, over
+/// `dawnplayer/local_media` (methods) and `dawnplayer/local_media/opened`
+/// (playlists opened from Files, a share sheet or "Open in"). The Android side
+/// is LocalMediaBridge.kt.
 ///
-/// Videos are played IN PLACE, never copied: a film can be gigabytes. That
-/// means access to a file outside the sandbox, which iOS grants per launch, so
-/// each video is handed to Dart with a bookmark that `resolve` turns back into
-/// a readable path after a restart. Subtitles and playlists are small and are
-/// copied into Application Support instead.
+/// Only playlists (.m3u/.m3u8) and subtitles. Both are small, so each one is
+/// copied into Application Support/imports at once: the copy outlives the
+/// access iOS gave us to the original, and nothing outside the sandbox has to
+/// be referenced later. Dawn Player does not play video files from the device.
 ///
 /// Lives in this file rather than its own so the Xcode project needs no edit.
 final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeCycleDelegate {
@@ -653,17 +653,11 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
   private let openedChannel: FlutterEventChannel
   private let openedSink = EventSinkHolder()
 
-  /// Files opened before Dart started listening — the one that launched the
-  /// app, typically.
+  /// Playlists opened before Dart started listening — the one that launched
+  /// the app, typically.
   private var pending: [[String: Any]] = []
 
   private var pickResult: FlutterResult?
-  private var pickKind = "video"
-
-  /// Security-scoped URLs we have started accessing, by path. Held for the
-  /// life of the process: playback reads the file long after it is opened,
-  /// and a film being watched must not lose access halfway through.
-  private var accessing: [String: URL] = [:]
 
   init(messenger: FlutterBinaryMessenger) {
     methods = FlutterMethodChannel(name: "dawnplayer/local_media", binaryMessenger: messenger)
@@ -684,11 +678,7 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
       let args = call.arguments as? [String: Any] ?? [:]
       switch call.method {
       case "pick":
-        self.presentPicker(kind: args["kind"] as? String ?? "video", result: result)
-      case "resolve":
-        self.resolve(args["ref"] as? String ?? "", result: result)
-      case "isAvailable":
-        result(self.isAvailable(args["ref"] as? String ?? ""))
+        self.presentPicker(kind: args["kind"] as? String ?? "", result: result)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -696,16 +686,6 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
   }
 
   // MARK: Picker
-
-  private static let videoTypes: [UTType] = {
-    var types: [UTType] = [.movie, .video, .audiovisualContent]
-    // Containers iOS does not declare itself. Matroska and WebM are imported in
-    // Info.plist, so these resolve to those declarations.
-    for ext in ["mkv", "webm", "ts", "m2ts", "mts", "avi", "flv", "wmv", "mpg", "mpeg", "m4v"] {
-      if let type = UTType(filenameExtension: ext) { types.append(type) }
-    }
-    return types
-  }()
 
   private static let subtitleTypes: [UTType] = {
     var types: [UTType] = []
@@ -715,16 +695,25 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
     return types.isEmpty ? [.plainText] : types
   }()
 
+  /// `public.m3u-playlist` is the system type for M3U and M3U8 alike
+  /// (UTType.m3uPlaylist); the extension lookups are a fallback.
   private static let playlistTypes: [UTType] = {
-    var types: [UTType] = []
-    if let m3u = UTType("public.m3u-playlist") { types.append(m3u) }
+    var types: [UTType] = [.m3uPlaylist]
     for ext in ["m3u", "m3u8"] {
-      if let type = UTType(filenameExtension: ext) { types.append(type) }
+      if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
     }
     return types
   }()
 
   private func presentPicker(kind: String, result: @escaping FlutterResult) {
+    let types: [UTType]
+    switch kind {
+    case "subtitle": types = Self.subtitleTypes
+    case "playlist": types = Self.playlistTypes
+    default:
+      result(FlutterError(code: "bad_kind", message: "Unknown file kind: \(kind)", details: nil))
+      return
+    }
     if pickResult != nil {
       result(FlutterError(code: "busy", message: "A picker is already open", details: nil))
       return
@@ -733,20 +722,12 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
       result(FlutterError(code: "no_window", message: nil, details: nil))
       return
     }
-    let types: [UTType]
-    switch kind {
-    case "subtitle": types = Self.subtitleTypes
-    case "playlist": types = Self.playlistTypes
-    default: types = Self.videoTypes
-    }
-    // Videos open in place (asCopy: false); copying a film would cost its size
-    // in storage and a long wait. The small files are copied by us below.
-    let picker = UIDocumentPickerViewController(
-      forOpeningContentTypes: types, asCopy: kind != "video")
+    // asCopy: the picker hands us our own copy, which copyPayload then moves
+    // into Application Support.
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
     picker.delegate = self
     picker.allowsMultipleSelection = false
     pickResult = result
-    pickKind = kind
     presenter.present(picker, animated: true)
   }
 
@@ -759,7 +740,9 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
       result?(nil)
       return
     }
-    result?(pickKind == "video" ? videoPayload(url) : copyPayload(url))
+    let payload = copyPayload(url)
+    Self.removeIfTemporaryCopy(url)
+    result?(payload)
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -781,25 +764,23 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
     handleOpened(URLContexts)
   }
 
+  /// Playlists only: Info.plist declares no other document type, so iOS
+  /// offers Dawn Player for nothing else. Anything else that arrives anyway is
+  /// left unhandled.
   private func handleOpened(_ contexts: Set<UIOpenURLContext>) -> Bool {
     var handled = false
     for context in contexts where context.url.isFileURL {
       let url = context.url
       let ext = url.pathExtension.lowercased()
-      var payload: [String: Any]
-      if ext == "m3u" || ext == "m3u8" {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let copy = copyPayload(url) else { continue }
-        payload = copy
-        payload["kind"] = "playlist"
-      } else {
-        // In place when the source app allows it (Files does); otherwise iOS
-        // has already copied the file into our Inbox, which a bookmark also
-        // covers.
-        payload = videoPayload(url)
-        payload["kind"] = "video"
-      }
+      guard ext == "m3u" || ext == "m3u8" else { continue }
+      let scoped = url.startAccessingSecurityScopedResource()
+      let copy = copyPayload(url)
+      if scoped { url.stopAccessingSecurityScopedResource() }
+      // LSSupportsOpeningDocumentsInPlace is false, so iOS may have put a copy
+      // in Documents/Inbox for us. Ours now lives in Application Support.
+      Self.removeIfTemporaryCopy(url)
+      guard var payload = copy else { continue }
+      payload["kind"] = "playlist"
       if let sink = openedSink.sink {
         sink(payload)
       } else {
@@ -812,35 +793,11 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
 
   // MARK: Payloads
 
-  private func startAccessing(_ url: URL) {
-    if accessing[url.path] != nil { return }
-    if url.startAccessingSecurityScopedResource() { accessing[url.path] = url }
-  }
-
   private func fileSize(_ url: URL) -> Any {
     if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
       return NSNumber(value: size)
     }
     return NSNull()
-  }
-
-  /// A video, referenced where it is.
-  private func videoPayload(_ url: URL) -> [String: Any] {
-    startAccessing(url)
-    let ref: String
-    if let bookmark = try? url.bookmarkData(
-      options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-    {
-      ref = bookmark.base64EncodedString()
-    } else {
-      ref = "path:" + url.path
-    }
-    return [
-      "ref": ref,
-      "name": url.lastPathComponent,
-      "size": fileSize(url),
-      "path": url.path,
-    ]
   }
 
   /// A small file, copied into Application Support/imports so it outlives the
@@ -867,61 +824,17 @@ final class LocalMediaBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLi
     ]
   }
 
-  /// The file a stored ref points at, with access started. Nil when the
-  /// bookmark no longer resolves (the file was deleted, or its provider gone).
-  private func url(for ref: String) -> URL? {
-    if ref.hasPrefix("path:") {
-      return URL(fileURLWithPath: String(ref.dropFirst("path:".count)))
-    }
-    guard let data = Data(base64Encoded: ref) else { return nil }
-    var stale = false
-    guard
-      let url = try? URL(
-        resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
-    else { return nil }
-    startAccessing(url)
-    return url
-  }
-
-  private static func isUbiquitous(_ url: URL) -> Bool {
-    (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
-  }
-
-  /// Whether a stored ref can still be played, without waiting for anything.
-  /// A file in iCloud Drive that is not downloaded yet counts: it can be.
-  private func isAvailable(_ ref: String) -> Bool {
-    guard let url = url(for: ref) else { return false }
-    return FileManager.default.fileExists(atPath: url.path) || Self.isUbiquitous(url)
-  }
-
-  /// A stored ref back to a readable path, or nil when the file is gone.
-  ///
-  /// The read is coordinated, which is what makes a file provider (iCloud
-  /// Drive, an SMB share in Files) download the file first if it is not on
-  /// the device yet; read uncoordinated, the player would just see a missing
-  /// file. That can take a while, so it runs off the main thread.
-  private func resolve(_ ref: String, result: @escaping FlutterResult) {
-    guard let url = url(for: ref) else {
-      result(nil)
-      return
-    }
-    DispatchQueue.global(qos: .userInitiated).async {
-      let path = Self.coordinatedReadablePath(url)
-      DispatchQueue.main.async { result(path) }
-    }
-  }
-
-  private static func coordinatedReadablePath(_ url: URL) -> String? {
+  /// Deletes [url] when it is a copy iOS made for us — in this app's
+  /// Documents/Inbox or temporary directory — and never anything else.
+  private static func removeIfTemporaryCopy(_ url: URL) {
     let fm = FileManager.default
-    if isUbiquitous(url) { try? fm.startDownloadingUbiquitousItem(at: url) }
-    var coordinationError: NSError?
-    var readable: String?
-    NSFileCoordinator(filePresenter: nil).coordinate(
-      readingItemAt: url, options: [], error: &coordinationError
-    ) { coordinated in
-      if fm.isReadableFile(atPath: coordinated.path) { readable = coordinated.path }
+    let path = url.standardizedFileURL.path
+    var roots = [URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.path]
+    if let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+      roots.append(documents.appendingPathComponent("Inbox").standardizedFileURL.path)
     }
-    return readable
+    guard roots.contains(where: { path.hasPrefix($0 + "/") }) else { return }
+    try? fm.removeItem(at: url)
   }
 }
 

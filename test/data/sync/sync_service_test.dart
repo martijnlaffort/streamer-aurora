@@ -131,6 +131,20 @@ void main() {
     expect(state.last, now); // watermark advanced
   });
 
+  test('progress for device files from a not-yet-updated device is ignored',
+      () async {
+    progress.remote = [
+      remoteProgress('local:movie:f1', 300, DateTime.utc(2026, 2, 1, 13)),
+      remoteProgress('acc:movie:B', 200, DateTime.utc(2026, 2, 1, 13)),
+    ];
+
+    final result = await service().reconcile();
+    expect(result.ok, isTrue);
+    expect(result.pulledProgress, 1);
+    expect(await progressRepo.get('local:movie:f1'), isNull);
+    expect((await progressRepo.get('acc:movie:B'))!.positionSeconds, 200);
+  });
+
   test('progress on files from this device stays on this device', () async {
     await progressRepo.savePosition(
         contentKey: 'acc:movie:A', positionSeconds: 100, durationSeconds: 1000);

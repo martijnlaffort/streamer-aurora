@@ -10,7 +10,6 @@ import 'core/router/app_router.dart';
 import 'data/account_warmup.dart';
 import 'data/local/local_media_platform.dart';
 import 'data/local/playlist_files.dart';
-import 'features/local/local_playback.dart';
 import 'data/notifications/reminder_service.dart';
 import 'features/player/player_request.dart';
 import 'core/theme/app_colors.dart';
@@ -60,25 +59,23 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
       _sync();
       _periodic = Timer.periodic(const Duration(minutes: 2), (_) => _sync());
       unawaited(_startReminders());
-      _openedFiles =
-          ref.read(localMediaPlatformProvider).opened.listen(_onOpenedFile);
+      _openedFiles = ref
+          .read(localMediaPlatformProvider)
+          .openedPlaylists
+          .listen(_onOpenedPlaylist);
     });
   }
 
-  StreamSubscription<OpenedFile>? _openedFiles;
+  StreamSubscription<LocalMediaPick>? _openedFiles;
 
-  /// A file opened in Dawn Player from elsewhere — Files, a share sheet,
-  /// "Open with" — including the one that launched the app. A video plays
-  /// straight away; a playlist opens the add-playlist form with it filled in.
-  Future<void> _onOpenedFile(OpenedFile opened) async {
+  /// A playlist file opened in Dawn Player from elsewhere — Files, "Open
+  /// with" — including the one that launched the app. Opens the add-playlist
+  /// form with it filled in.
+  Future<void> _onOpenedPlaylist(LocalMediaPick pick) async {
     if (!mounted) return;
-    if (opened.kind == OpenedKind.video) {
-      await playLocalPick(context, ref, opened.pick);
-      return;
-    }
     final String location;
     try {
-      location = await importPlaylistFile(opened.pick);
+      location = await importPlaylistFile(pick);
     } on FileSystemException catch (e) {
       debugPrint('[dawn] could not import an opened playlist: $e');
       return;

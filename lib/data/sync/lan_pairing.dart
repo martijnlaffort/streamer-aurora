@@ -280,10 +280,45 @@ class LanPairingClient {
   LanPairingClient({
     Future<List<String>> Function()? localPrefixes,
     this.connectTimeout = const Duration(seconds: 4),
+    this.retryFor = const Duration(seconds: 15),
+    this.retryInterval = const Duration(seconds: 2),
   }) : _localPrefixes = localPrefixes ?? _defaultPrefixes;
 
   final Future<List<String>> Function() _localPrefixes;
   final Duration connectTimeout;
+
+  /// How long to keep trying while the TV cannot be reached.
+  ///
+  /// iOS blocks the very first local-network connection while it asks the
+  /// user for permission, and does not retry it once they tap Allow. Without
+  /// this, the first pairing attempt on an iPhone always failed, even after
+  /// allowing. Retrying for a few seconds lets the attempt that follows the
+  /// tap go through, so the user sees one success instead of an error.
+  final Duration retryFor;
+  final Duration retryInterval;
+
+  /// Makes iOS ask for local-network access now, rather than on the first
+  /// pairing attempt.
+  ///
+  /// iOS shows its prompt the first time an app connects to anything on the
+  /// local network. Calling this when the pairing screen opens means the user
+  /// has usually answered it before they scan the TV's code. Harmless where
+  /// no prompt exists: the connection attempts just fail quietly.
+  static Future<void> primeLocalNetworkAccess() async {
+    try {
+      final addresses = await localNetworkAddresses();
+      await Future.wait([
+        for (final a in addresses.take(2))
+          Socket.connect(
+            '${a.address.substring(0, a.address.lastIndexOf('.'))}.1',
+            LanPairingCode.basePort,
+            timeout: const Duration(seconds: 1),
+          ).then((socket) => socket.destroy(), onError: (Object _) {}),
+      ]);
+    } on Object {
+      // Nothing to do: this only exists to trigger the system prompt.
+    }
+  }
 
   static Future<List<String>> _defaultPrefixes() async {
     final addresses = await localNetworkAddresses();
@@ -327,17 +362,22 @@ class LanPairingClient {
     }
 
     final body = jsonEncode({'code': normalized, 'payload': payload.toJson()});
-    for (final (targetHost, targetPort) in targets) {
-      final result = await _post(targetHost, targetPort, body);
-      switch (result) {
-        case _Sent():
-          return;
-        case _Rejected(:final message):
-          // We reached a TV and it said no; another address will not help.
-          throw SourceException(message);
-        case _Unreachable():
-          continue;
+    final deadline = DateTime.now().add(retryFor);
+    while (true) {
+      for (final (targetHost, targetPort) in targets) {
+        final result = await _post(targetHost, targetPort, body);
+        switch (result) {
+          case _Sent():
+            return;
+          case _Rejected(:final message):
+            // We reached a TV and it said no; another address will not help.
+            throw SourceException(message);
+          case _Unreachable():
+            continue;
+        }
       }
+      if (!DateTime.now().isBefore(deadline)) break;
+      await Future<void>.delayed(retryInterval);
     }
     throw const SourceException(
         'Could not reach your TV. Check that it still shows the pairing code '

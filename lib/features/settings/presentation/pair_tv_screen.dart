@@ -31,6 +31,16 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
   String? _done;
 
   @override
+  void initState() {
+    super.initState();
+    // On an iPhone, have iOS ask for local-network access now, while the user
+    // walks to the TV, instead of in the middle of the first send.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      LanPairingClient.primeLocalNetworkAccess();
+    }
+  }
+
+  @override
   void dispose() {
     _code.dispose();
     super.dispose();
@@ -198,7 +208,7 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.cast),
-            label: Text(_sending ? 'Sending…' : 'Send to TV'),
+            label: Text(_sending ? 'Connecting to your TV…' : 'Send to TV'),
           ),
           const SizedBox(height: 24),
           Text(

@@ -138,11 +138,41 @@ void main() {
       expect(await outcome, isA<SourceException>());
     });
 
+    test('keeps trying until the TV becomes reachable', () async {
+      // Stands in for iOS blocking the first connection while it asks for
+      // local-network permission: the first attempts fail, a later one works.
+      final code = host.code;
+      final port = host.port;
+      await host.close();
+      final late = LanPairingHost(random: Random(1));
+      final client = LanPairingClient(
+        localPrefixes: () async => [],
+        connectTimeout: const Duration(milliseconds: 300),
+        retryFor: const Duration(seconds: 10),
+        retryInterval: const Duration(milliseconds: 200),
+      );
+      final sending = client.send(
+        code: code,
+        host: '127.0.0.1',
+        port: port,
+        payload: _payload(),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      await late.start(advertise: InternetAddress.loopbackIPv4);
+      addTearDown(late.close);
+      // Same seed, same port slot: the new host has the code the client sent.
+      expect(late.code, code);
+      expect(late.port, port);
+      await sending;
+      expect((await late.received).accounts, hasLength(1));
+    });
+
     test('an unreachable TV gives a readable error', () async {
       await host.close();
       final client = LanPairingClient(
         localPrefixes: () async => ['127.0.0'],
         connectTimeout: const Duration(seconds: 1),
+        retryFor: Duration.zero,
       );
       await expectLater(
         client.send(code: host.code, payload: _payload()),

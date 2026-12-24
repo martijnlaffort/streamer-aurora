@@ -357,7 +357,7 @@ Future<void> _walkTv(
   await wait(4);
   await shot('14-home-again');
   final home = await container.read(homeDataProvider.future);
-  check(home.continueWatching.firstOrNull?.progress.contentKey == _film(1005),
+  check(home?.continueWatching.firstOrNull?.progress.contentKey == _film(1005),
       'the film the phone sent is first in Continue Watching on the TV');
 
   // Live, and zapping.

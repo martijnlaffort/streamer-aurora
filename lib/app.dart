@@ -219,7 +219,17 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
       await Future<void>.delayed(const Duration(milliseconds: 600));
     }
     if (!mounted) return;
-    unawaited(ref.read(appRouterProvider).push('/player', extra: request));
+    unawaited(ref
+        .read(appRouterProvider)
+        .push('/player', extra: request)
+        .then((_) {
+      // Opened from no screen that would do this when it comes back: the film
+      // belongs in Continue Watching here as well.
+      if (!mounted) return;
+      ref.invalidate(progressProvider);
+      ref.invalidate(seriesProgressProvider);
+      ref.invalidate(homeDataProvider);
+    }));
   }
 
   Future<void> _sync() async {

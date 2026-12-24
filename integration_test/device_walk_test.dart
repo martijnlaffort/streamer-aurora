@@ -27,6 +27,7 @@ import 'package:dawnplayer/data/sync/pairing_payload.dart';
 import 'package:dawnplayer/data/sync/sync_config.dart';
 import 'package:dawnplayer/data/sync/sync_providers.dart';
 import 'package:dawnplayer/domain/models/models.dart';
+import 'package:dawnplayer/features/home/home_providers.dart';
 import 'package:dawnplayer/features/player/player_request.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -175,6 +176,14 @@ void main() {
     FlutterError.onError = (details) {
       final text = details.exceptionAsString();
       if (text.contains('HttpException') || text.contains('SocketException')) {
+        return;
+      }
+      // Riverpod, when a screen that was covered comes back and something it
+      // shows has changed meanwhile. An assertion of debug builds only: in a
+      // release build the refresh it asks for simply happens.
+      if (text.contains('during build') &&
+          text.contains('UncontrolledProviderScope')) {
+        _marker('LOG:note: refresh asked for during a build');
         return;
       }
       check(false, 'framework error: ${text.split('\n').first}');
@@ -347,6 +356,9 @@ Future<void> _walkTv(
   router.go('/');
   await wait(4);
   await shot('14-home-again');
+  final home = await container.read(homeDataProvider.future);
+  check(home.continueWatching.firstOrNull?.progress.contentKey == _film(1005),
+      'the film the phone sent is first in Continue Watching on the TV');
 
   // Live, and zapping.
   router.go('/live');

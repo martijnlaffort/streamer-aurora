@@ -71,7 +71,8 @@ String titleGroupKey(String name, {int? year}) {
       clean = clean.substring(0, trailing.start);
     }
   }
-  final resolvedYear = year ?? extractYear(clean);
+  // Behind the tags is where names without a year of their own keep it.
+  final resolvedYear = year ?? extractYear(withoutReleaseTags(clean));
   final normalized = normalizeTitle(prettyTitle(clean, year: resolvedYear),
       knownYear: resolvedYear);
   if (normalized.isEmpty) return 'raw:${name.trim().toLowerCase()}';

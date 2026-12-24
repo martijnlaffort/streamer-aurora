@@ -1,7 +1,6 @@
 name: Device check
 
-# Runs the app on an emulator, once as a phone and once as a television with a
-# remote, against the mock server and generated test media. Nothing is signed,
+# Runs the app as a phone, a television with a remote and a laptop, against the mock server and generated test media. Nothing is signed,
 # uploaded to a store or released.
 #
 # The television is a phone image at a television's size with DAWN_FORCE_TV, so
@@ -42,7 +41,7 @@ jobs:
       - run: flutter test
         if: always()
 
-  device:
+  android:
     strategy:
       fail-fast: false
       matrix:
@@ -63,18 +62,11 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Build once, so the emulator is not waiting for Gradle
-        run: flutter build apk --debug --target-platform android-x64 --dart-define=DAWN_SW_DECODE=true
+        run: flutter build apk --debug --target-platform android-x64
       - name: Test media and mock server
-        run: |
-          sudo apt-get install -y -qq ffmpeg > /dev/null
-          tool/device_check/make_media.sh /tmp/media
-          (npx --yes http-server@14 /tmp/media -p 8083 -s > /tmp/media.log 2>&1 &)
-          (MOCK_LANGUAGES=1 MOCK_COUNT=240 MOCK_SCOUNT=30 MOCK_LCOUNT=12 \
-            MOCK_MEDIA_BASE=http://10.0.2.2:8083 PHP_CLI_SERVER_WORKERS=4 \
-            php -S 0.0.0.0:8082 tool/mock_xtream.php > /tmp/mock.log 2>&1 &)
-          sleep 5
-          curl -sf "http://127.0.0.1:8082/player_api.php?username=demo&password=demo" | head -c 200
-          curl -sfI http://127.0.0.1:8083/film.mkv | head -3
+        env:
+          MOCK_MEDIA_BASE: http://10.0.2.2:8083
+        run: tool/device_check/serve.sh
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -91,9 +83,55 @@ jobs:
           disk-size: 6G
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: tool/device_check/run.sh ${{ matrix.shape }} /tmp/shots
+          script: tool/device_check/run.sh ${{ matrix.shape }} android /tmp/shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-${{ matrix.shape }}
+          name: shots-android-${{ matrix.shape }}
+          path: /tmp/shots
+
+  # The desktop layout, and the television one with a real video picture: the
+  # emulators above play the sound and the clock but cannot draw the video.
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [laptop, tv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+      - name: Desktop toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config \
+            libgtk-3-dev libmpv-dev mpv libsecret-1-dev libasound2-dev \
+            libgl1-mesa-dri xvfb openbox imagemagick > /dev/null
+      - name: Add a Linux runner to the project, for this run only
+        run: |
+          flutter create --platforms=linux --project-name dawnplayer . > /dev/null
+          if [ "${{ matrix.shape }}" = tv ]; then
+            sed -i 's/gtk_window_set_default_size(window, [0-9]*, [0-9]*)/gtk_window_set_default_size(window, 960, 540)/' linux/runner/my_application.cc
+          fi
+          flutter pub get
+      - name: Test media and mock server
+        env:
+          MOCK_MEDIA_BASE: http://127.0.0.1:8083
+        run: tool/device_check/serve.sh
+      - name: Walk through the app
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GDK_SCALE: ${{ matrix.shape == 'tv' && '2' || '1' }}
+        run: |
+          xvfb-run -a -s "-screen 0 ${{ matrix.shape == 'tv' && '1920x1080' || '1280x800' }}x24" \
+            bash -c 'openbox & sleep 1; tool/device_check/run.sh ${{ matrix.shape }} linux /tmp/shots'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-desktop-${{ matrix.shape }}
           path: /tmp/shots

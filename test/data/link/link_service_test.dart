@@ -1,54 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dawnplayer/data/db/app_database.dart';
 import 'package:dawnplayer/data/link/link_crypto.dart';
 import 'package:dawnplayer/data/link/link_service.dart';
 import 'package:dawnplayer/data/link/link_store.dart';
 import 'package:dawnplayer/data/link/play_request.dart';
 import 'package:dawnplayer/data/link/remote_playback.dart';
 import 'package:dawnplayer/data/link/shared_state.dart';
-import 'package:dawnplayer/data/repositories/account_repository.dart';
-import 'package:dawnplayer/data/repositories/catalog_overrides_repository.dart';
-import 'package:dawnplayer/data/repositories/favorites_repository.dart';
-import 'package:dawnplayer/data/repositories/preferences_repository.dart';
-import 'package:dawnplayer/data/repositories/watch_progress_repository.dart';
-import 'package:dawnplayer/data/sync/sync_config.dart' show SyncStateStore;
 import 'package:dawnplayer/data/sync/sync_service.dart' show SyncResult;
 import 'package:dawnplayer/domain/models/models.dart';
 import 'package:dawnplayer/features/player/player_request.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../helpers/test_support.dart';
-
-class _MemoryLinkStore implements LinkStore {
-  _MemoryLinkStore(this.id);
-
-  final String id;
-  final stored = <String, LinkPeer>{};
-
-  @override
-  Future<String> deviceId() async => id;
-  @override
-  Future<List<LinkPeer>> peers() async => stored.values.toList();
-  @override
-  Future<void> savePeer(LinkPeer peer) async => stored[peer.id] = peer;
-  @override
-  Future<void> removePeer(String id) async => stored.remove(id);
-}
-
-class _MemoryStamps implements SyncStateStore {
-  DateTime? preferences;
-
-  @override
-  Future<DateTime?> lastSyncAt() async => null;
-  @override
-  Future<void> setLastSyncAt(DateTime at) async {}
-  @override
-  Future<DateTime?> preferencesChangedAt() async => preferences;
-  @override
-  Future<void> setPreferencesChangedAt(DateTime at) async => preferences = at;
-}
+import '../../helpers/fake_device.dart';
 
 class _FakePlayer implements RemotePlayer {
   final commands = <String>[];
@@ -70,53 +34,6 @@ class _FakePlayer implements RemotePlayer {
   void remoteStop() => commands.add('stop');
 }
 
-/// A whole device: its own database, settings, clock and link.
-class _Device {
-  _Device(String id, {this.clockError = Duration.zero})
-      : store = _MemoryLinkStore(id);
-
-  final _MemoryLinkStore store;
-  final Duration clockError;
-  final db = createTestDb();
-  final stamps = _MemoryStamps();
-  final playback = RemotePlayback();
-  static DateTime realTime = DateTime.utc(2026, 12, 24, 20);
-
-  DateTime now() => realTime.add(clockError);
-
-  late final accounts =
-      AccountRepository(db: db, credentials: InMemoryCredentialStore());
-  late final progress = WatchProgressRepository(db: db, clock: now);
-  late final favorites = FavoritesRepository(db: db, clock: now);
-  late final overrides = CatalogOverridesRepository(db: db, clock: now);
-  late final preferences = PreferencesRepository(db: db);
-  late final state = SharedState(
-    accounts: accounts,
-    progress: progress,
-    favorites: favorites,
-    overrides: overrides,
-    preferences: preferences,
-    stamps: stamps,
-  );
-  late final link = LinkService(
-    store: store,
-    state: state,
-    playback: playback,
-    clock: now,
-    localPrefixes: () async => [],
-  );
-
-  Future<void> setPreferences(Preferences value) async {
-    await preferences.save(value);
-    stamps.preferences = now();
-  }
-
-  Future<void> dispose() async {
-    await link.dispose();
-    await db.close();
-  }
-}
-
 Account _account(String id, {String server = 'http://panel.example'}) => Account(
       id: id,
       type: AccountType.xtream,
@@ -130,8 +47,9 @@ Account _account(String id, {String server = 'http://panel.example'}) => Account
     );
 
 void main() {
-  late _Device phone;
-  late _Device tv;
+  late FakeDevice phone;
+  late FakeDevice tv;
+  late DateTime realTime;
 
   Future<void> pair() async {
     final key = List<int>.generate(32, (i) => i);
@@ -142,12 +60,12 @@ void main() {
   }
 
   void later([Duration by = const Duration(minutes: 1)]) =>
-      _Device.realTime = _Device.realTime.add(by);
+      realTime = realTime.add(by);
 
   setUp(() {
-    _Device.realTime = DateTime.utc(2026, 12, 24, 20);
-    phone = _Device('phone');
-    tv = _Device('tv');
+    realTime = DateTime.utc(2026, 12, 24, 20);
+    phone = FakeDevice('phone', clock: () => realTime);
+    tv = FakeDevice('tv', clock: () => realTime);
   });
 
   tearDown(() async {
@@ -155,11 +73,11 @@ void main() {
     await tv.dispose();
   });
 
-  Future<void> watch(_Device device, String key, int position) =>
+  Future<void> watch(FakeDevice device, String key, int position) =>
       device.progress.savePosition(
           contentKey: key, positionSeconds: position, durationSeconds: 1000);
 
-  Future<int?> positionOn(_Device device, String key) async =>
+  Future<int?> positionOn(FakeDevice device, String key) async =>
       (await device.progress.get(key))?.positionSeconds;
 
   Future<void> expectTheSame() async => expect(
@@ -243,7 +161,8 @@ void main() {
 
   test('a TV with a wrong clock neither wins nor loses everything', () async {
     await tv.dispose();
-    tv = _Device('tv', clockError: const Duration(days: 400));
+    tv = FakeDevice('tv',
+        clock: () => realTime.add(const Duration(days: 400)));
     await pair();
     await phone.accounts.saveAccount(_account('a'));
     await watch(tv, 'a:movie:1', 100);

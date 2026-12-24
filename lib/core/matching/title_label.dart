@@ -117,6 +117,18 @@ String prettyTitle(String raw, {int? year}) {
   return out.isEmpty ? raw.trim() : out;
 }
 
+/// [raw] without the quality and release tags at its end, and nothing else
+/// touched: `Sintel 2010 1080p x265` is `Sintel 2010`.
+String withoutReleaseTags(String raw) {
+  final words = raw.trim().split(_whitespace);
+  while (words.length > 1) {
+    final bare = words.last.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    if (bare.isNotEmpty && !_trailingNoise.contains(bare)) break;
+    words.removeLast();
+  }
+  return words.join(' ');
+}
+
 /// Just the episode's own name, for a line that already says which episode it is.
 ///
 /// Panels name an episode file, not an episode: `| MULTI | Gold Rush (2010) -

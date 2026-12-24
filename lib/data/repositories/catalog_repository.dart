@@ -1632,21 +1632,22 @@ class CatalogRepository {
       String table, Account account, String query, int limit) {
     final term = _likeTerm(query.trim());
     // The title key has no punctuation, so with the spaces out as well
-    // "spiderman" finds "Spider-Man" and "walle" finds "WALL·E".
+    // "spiderman" finds "Spider-Man" and "walle" finds "WALL·E". Not for a
+    // few letters, which run together across words all over the place.
     final compact = foldTitle(query).replaceAll(' ', '');
     // Name matches before cast matches, and short names before long ones: if
     // there are more than [limit], what gets cut is the least likely answer.
     return _db.customSelect(
       'SELECT * FROM $table WHERE account_id = ?1 AND ('
       "name LIKE ?2 ESCAPE '\\' OR \"cast\" LIKE ?2 ESCAPE '\\'"
-      "${compact.length < 3 ? '' : " OR REPLACE(title_key, ' ', '') LIKE ?4"}) "
+      "${compact.length < 4 ? '' : " OR REPLACE(title_key, ' ', '') LIKE ?4"}) "
       "ORDER BY CASE WHEN name LIKE ?2 ESCAPE '\\' THEN 0 ELSE 1 END, "
       'LENGTH(name) LIMIT ?3',
       variables: [
         Variable.withString(account.id),
         Variable.withString(term),
         Variable.withInt(limit),
-        if (compact.length >= 3) Variable.withString('%$compact%'),
+        if (compact.length >= 4) Variable.withString('%$compact%'),
       ],
     ).get();
   }

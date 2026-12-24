@@ -62,6 +62,8 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
   /// When the oldest change that has not been synced was made.
   DateTime? _changedSince;
 
+  /// Both grabbed once: `ref` can no longer be used in [dispose].
+  late final SyncTrigger _trigger = ref.read(syncTriggerProvider);
   late final LinkService _link = ref.read(linkServiceProvider);
   StreamSubscription<SyncResult>? _linkChanges;
   StreamSubscription<String>? _reminderTaps;
@@ -71,7 +73,7 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(syncTriggerProvider).addListener(_onLocalChange);
+      _trigger.addListener(_onLocalChange);
       _sync();
       _periodic = Timer.periodic(const Duration(minutes: 1), (_) => _sync());
       // For the device that paired phones call: start answering again, show
@@ -158,7 +160,7 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
     _openedFiles?.cancel();
     _linkChanges?.cancel();
     _link.onPlay = null;
-    ref.read(syncTriggerProvider).removeListener(_onLocalChange);
+    _trigger.removeListener(_onLocalChange);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

@@ -257,6 +257,8 @@ Future<void> _walkTv(
   await wait(4);
   await shot('03-paired');
   check(shows('Paired with Test phone'), 'the TV says it is paired');
+  await press(['DPAD_CENTER']);
+  check(!shows('Paired with Test phone'), 'OK goes on to the app');
 
   await _waitForCatalogue(container);
   router.go('/');
@@ -426,7 +428,7 @@ Future<void> _walkPhone(
   check(shows('Paired with Living room TV'), 'the phone says it is paired');
   check((await tv.accounts.getAccounts()).length == 1,
       'the TV has the playlist');
-  router.pop();
+  await tester.tap(find.text('Done'));
   await wait(2);
 
   // Play on the TV with the cast button.
@@ -463,6 +465,7 @@ Future<void> _walkPhone(
   await wait(2);
   await shot('10-languages');
   check(shows('Dutch') && shows('French'), 'the languages have names');
+  check(!shows('Reconnecting'), 'the film just plays');
   if (shows('French')) {
     await tester.tap(find.text('French').first);
     await wait(1);

@@ -157,77 +157,92 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
               ),
             ),
             const SizedBox(height: 20),
-          ],
-          Text(
-            'On your TV, open Dawn Player and choose Pair with your '
-            'phone. Enter the code it shows here, or scan the square beside it.',
-            style: TextStyle(color: AppColors.textSecondary, height: 1.4),
-          ),
-          const SizedBox(height: 20),
-          TextField(
-            controller: _code,
-            autofocus: true,
-            textCapitalization: TextCapitalization.characters,
-            autocorrect: false,
-            maxLength: 6,
-            style: const TextStyle(
-                fontSize: 28, letterSpacing: 8, fontWeight: FontWeight.w700),
-            textAlign: TextAlign.center,
-            inputFormatters: [
-              // The alphabet the TV draws from — letters and digits only, and
-              // always upper case, so a lower-case entry still matches.
-              FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]')),
-              TextInputFormatter.withFunction((old, next) =>
-                  next.copyWith(text: next.text.toUpperCase())),
-            ],
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Code from your TV',
-              counterText: '',
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Done'),
             ),
-            // The Send button below reads the length; without this it would
-            // only wake up on submit.
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _send(),
-          ),
-          // Phones only: a television has no camera to point, and the desktop
-          // build has no scanner. The typed code stays for both.
-          if (!isTelevisionOf(ref) &&
-              (defaultTargetPlatform == TargetPlatform.android ||
-                  defaultTargetPlatform == TargetPlatform.iOS)) ...[
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: _sending ? null : _scan,
-              icon: const Icon(Icons.qr_code_scanner),
-              label: const Text('Scan the code on the TV instead'),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => setState(() {
+                _done = null;
+                _code.clear();
+              }),
+              child: const Text('Pair another device'),
             ),
-          ],
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(_error!, style: TextStyle(color: AppColors.error)),
-          ],
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: _sending || _code.text.length < 6 ? null : _send,
-            icon: _sending
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.cast),
-            label: Text(_sending ? 'Connecting to your TV…' : 'Send to TV'),
-          ),
-          const SizedBox(height: 24),
-          Text(
-            'Your phone and TV need to be on the same Wi-Fi. Everything goes '
-            'straight to the TV over your home network, encrypted, and nothing '
-            'goes through the internet. That includes the passwords of your '
-            'playlists, so nothing has to be typed on the TV.',
-            style: TextStyle(
-                color: AppColors.textSecondary, fontSize: 12, height: 1.4),
-          ),
+          ] else ..._form(),
         ],
       ),
     );
   }
+
+  List<Widget> _form() => [
+        Text(
+          'On your TV, open Dawn Player and choose Pair with your '
+          'phone. Enter the code it shows here, or scan the square beside it.',
+          style: TextStyle(color: AppColors.textSecondary, height: 1.4),
+        ),
+        const SizedBox(height: 20),
+        TextField(
+          controller: _code,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          autocorrect: false,
+          maxLength: 6,
+          style: const TextStyle(
+              fontSize: 28, letterSpacing: 8, fontWeight: FontWeight.w700),
+          textAlign: TextAlign.center,
+          inputFormatters: [
+            // The alphabet the TV draws from — letters and digits only, and
+            // always upper case, so a lower-case entry still matches.
+            FilteringTextInputFormatter.allow(RegExp('[A-Za-z0-9]')),
+            TextInputFormatter.withFunction((old, next) =>
+                next.copyWith(text: next.text.toUpperCase())),
+          ],
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            labelText: 'Code from your TV',
+            counterText: '',
+          ),
+          // The Send button below reads the length; without this it would
+          // only wake up on submit.
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _send(),
+        ),
+        // Phones only: a television has no camera to point, and the desktop
+        // build has no scanner. The typed code stays for both.
+        if (!isTelevisionOf(ref) &&
+            (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS)) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _sending ? null : _scan,
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan the code on the TV instead'),
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!, style: TextStyle(color: AppColors.error)),
+        ],
+        const SizedBox(height: 20),
+        FilledButton.icon(
+          onPressed: _sending || _code.text.length < 6 ? null : _send,
+          icon: _sending
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.cast),
+          label: Text(_sending ? 'Connecting to your TV…' : 'Send to TV'),
+        ),
+        const SizedBox(height: 24),
+        Text(
+          'Your phone and TV need to be on the same Wi-Fi. Everything goes '
+          'straight to the TV over your home network, encrypted, and nothing '
+          'goes through the internet. That includes the passwords of your '
+          'playlists, so nothing has to be typed on the TV.',
+          style: TextStyle(
+              color: AppColors.textSecondary, fontSize: 12, height: 1.4),
+        ),
+      ];
 }

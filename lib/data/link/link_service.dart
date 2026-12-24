@@ -92,6 +92,10 @@ class LinkService {
   /// What a paired device changed here, whenever one did.
   Stream<SyncResult> get changes => _changes.stream;
 
+  /// For what arrived with the pairing itself, which does not come through
+  /// this service's own server.
+  void announce(SyncResult change) => _changes.add(change);
+
   final _peersChanged = StreamController<void>.broadcast();
 
   /// Fires when a device was paired, removed or synced with.

@@ -20,16 +20,42 @@ if [ "$WHERE" = android ]; then
   adb shell settings put secure immersive_mode_confirmations confirmed
   adb shell svc power stayon true
   adb shell input keyevent KEYCODE_WAKEUP
+  # Flutter finds a freshly started app through logcat, and right after boot
+  # the app's line can be lost among everything else.
+  adb logcat -G 16M; adb logcat -c
+  (adb logcat -v time > /tmp/logcat.txt 2>&1 &)
 else
   DEVICE=linux
   SERVER=http://127.0.0.1:8082
 fi
-timeout 1080 flutter test integration_test/device_walk_test.dart -d "$DEVICE" \
-  --reporter expanded \
-  --dart-define=DAWN_CHECK_SERVER="$SERVER" \
-  --dart-define=DAWN_SW_DECODE=true \
-  --dart-define=DAWN_FORCE_TV="$([ "$SHAPE" = tv ] && echo true || echo false)" \
-  2>&1 | "$HERE/watch.sh" "$WHERE" "$OUT"
-STATUS=${PIPESTATUS[0]}
+
+walk() {
+  # Gives up on a run whose app never reports in, so it can be tried again.
+  (
+    sleep 300
+    [ -e "$OUT/01-first-run.png" ] && exit
+    echo "The app did not report in; what the device says:"
+    if [ "$WHERE" = android ]; then
+      adb exec-out screencap -p > "$OUT/00-not-started.png"
+      grep -E "flutter|AndroidRuntime|DEBUG|libc|dawnplayer|VM service" /tmp/logcat.txt | tail -80
+    fi
+    pkill -f "flutter_tools.*test integration_test"
+  ) &
+  local guard=$!
+  timeout 1080 flutter test integration_test/device_walk_test.dart -d "$DEVICE" \
+    --reporter expanded \
+    --dart-define=DAWN_CHECK_SERVER="$SERVER" \
+    --dart-define=DAWN_SW_DECODE=true \
+    --dart-define=DAWN_FORCE_TV="$([ "$SHAPE" = tv ] && echo true || echo false)" \
+    2>&1 | "$HERE/watch.sh" "$WHERE" "$OUT"
+  STATUS=${PIPESTATUS[0]}
+  kill "$guard" 2> /dev/null
+}
+
+walk
+if [ ! -e "$OUT/01-first-run.png" ]; then
+  echo "Trying once more"
+  walk
+fi
 "$HERE/pictures.sh" "$OUT"
 exit "$STATUS"

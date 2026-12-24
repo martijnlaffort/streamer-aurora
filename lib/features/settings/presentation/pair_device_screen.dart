@@ -2,18 +2,19 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/error_view.dart';
+import '../../../core/widgets/focus_highlight.dart';
 import '../../../data/link/link_providers.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sync/lan_pairing.dart';
 import '../../../data/sync/sync_providers.dart';
-import '../../home/home_providers.dart';
 import 'pair_scan_screen.dart';
 
 /// The receiving side of pairing — normally the TV.
@@ -155,15 +156,9 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           '${n == 1 ? '1 playlist' : '$n playlists'} added.';
     });
     // Fetches the films and series the phone's history is about, so Continue
-    // Watching has something to show. After the message: it can take a moment.
-    try {
-      await applySyncResult(ref, merged);
-    } on Object {
-      // Offline or a slow panel; the next sync tries again.
-    }
-    if (!mounted) return;
-    ref.invalidate(homeDataProvider);
-    ref.invalidate(myListProvider);
+    // Watching has something to show. Left to the app: it can take a moment,
+    // and this screen may be closed before it is done.
+    ref.read(linkServiceProvider).announce(merged);
   }
 
   @override
@@ -193,6 +188,15 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary),
           ),
+          const SizedBox(height: 24),
+          FocusHighlight(
+            borderRadius: 20,
+            child: FilledButton(
+              autofocus: true,
+              onPressed: () => context.go('/'),
+              child: const Text('Start watching'),
+            ),
+          ),
         ],
       );
     }
@@ -203,58 +207,62 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     if (_starting || host == null) {
       return CircularProgressIndicator(color: AppColors.accent);
     }
-    return Column(
+    // The QR carries the code AND this device's address on the home network,
+    // so a scan pairs in one step with nothing typed on either device. The code
+    // is there for a phone with no camera — it carries enough of the address to
+    // find this device on its own.
+    final scan = Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: QrImageView(
+        data: PairScanScreen.uriFor(
+          code: host.code,
+          host: host.address.address,
+          port: host.port,
+          key: host.publicKey,
+        ),
+        size: 220,
+        backgroundColor: Colors.white,
+      ),
+    );
+    final details = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Text('On your phone, open Dawn Player and go to',
+            textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary)),
         const SizedBox(height: 4),
         Text('Settings → Devices & sync → Set up a TV',
-            style: AppTypography.title),
-        const SizedBox(height: 28),
-        // The QR carries the code AND this device's address on the home
-        // network, so a scan pairs in one step with nothing typed on either
-        // device. The code stays underneath for a phone with no camera — it
-        // carries enough of the address to find this device on its own.
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: QrImageView(
-            data: PairScanScreen.uriFor(
-              code: host.code,
-              host: host.address.address,
-              port: host.port,
-              key: host.publicKey,
-            ),
-            size: 200,
-            backgroundColor: Colors.white,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text('Scan this, or enter the code:',
+            textAlign: TextAlign.center, style: AppTypography.title),
+        const SizedBox(height: 20),
+        Text('Scan the square, or enter this code:',
             style: TextStyle(color: AppColors.textSecondary)),
         const SizedBox(height: 12),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
           decoration: BoxDecoration(
             color: AppColors.surfaceElevated,
             borderRadius: BorderRadius.circular(14),
           ),
-          child: Text(
-            // Spaced out: this is read across a room and typed on a phone.
-            host.code.split('').join(' '),
-            style: TextStyle(
-              fontSize: 44,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 2,
-              color: AppColors.textPrimary,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              // Spaced out: this is read across a room and typed on a phone.
+              host.code.split('').join(' '),
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 40,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 2,
+                color: AppColors.textPrimary,
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -263,18 +271,37 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
                 height: 16,
                 child: CircularProgressIndicator(
                     strokeWidth: 2, color: AppColors.accent)),
-            SizedBox(width: 10),
+            const SizedBox(width: 10),
             Text('Waiting for your phone…',
                 style: TextStyle(color: AppColors.textSecondary)),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         Text(
-            'Your phone must be on the same Wi-Fi as this TV. '
+            'Your phone must be on the same Wi-Fi. '
             'The code expires in 10 minutes.',
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
       ],
+    );
+    // Side by side where there is width for it. Stacked, a television is not
+    // tall enough: the code, the one thing to be read, was below the screen.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: constraints.maxWidth >= 640
+            ? Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  scan,
+                  const SizedBox(width: 40),
+                  Flexible(child: details),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [scan, const SizedBox(height: 24), details],
+              ),
+      ),
     );
   }
 }

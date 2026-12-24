@@ -554,6 +554,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       debugPrint('mpv[${event.level}] ${event.prefix}: ${event.text}');
       final level = event.level.toLowerCase();
       final text = '${event.prefix}: ${event.text}'.trim();
+      // Without its file mpv keeps the whole buffer in memory, where the size
+      // meant for a disk is too much for a TV stick.
+      if (text.contains('Failed to create file cache')) {
+        unawaited(_shrinkCache());
+      }
       final interesting = level == 'error' ||
           level == 'fatal' ||
           level == 'warn' ||
@@ -688,6 +693,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _reconnectTimer?.cancel();
     _watchdog?.cancel();
     _stallTimer?.cancel();
+    _soundTimer?.cancel();
     _zapToastTimer?.cancel();
     _scrubCommitTimer?.cancel();
     _flashTimer?.cancel();
@@ -1068,6 +1074,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _switchingFeed = false;
       }
       _recentStalls.clear();
+      _soundRetries = 0;
     });
     _upNextTimer?.cancel();
     _liveEpgTimer?.cancel();
@@ -1545,7 +1552,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       dir = null;
     }
     await set('cache', 'yes');
-    if (dir != null) await set('cache-dir', dir);
+    if (dir != null) {
+      // Renamed in newer versions of mpv; each ignores the one it lacks.
+      await set('demuxer-cache-dir', dir);
+      await set('cache-dir', dir);
+    }
     await set('cache-on-disk', dir != null ? 'yes' : 'no');
     if (!live) {
       await set('demuxer-max-bytes',
@@ -1559,6 +1570,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     await set('force-seekable', 'yes');
     _stats.cacheMode =
         dir != null ? 'disk (timeshift)' : 'memory (timeshift)';
+  }
+
+  /// The buffer could not go on disk: back to what fits in memory.
+  Future<void> _shrinkCache() async {
+    final platform = _player.platform;
+    if (!mounted || platform is! NativePlayer) return;
+    _stats.cacheMode = 'memory (no disk)';
+    try {
+      await platform.setProperty(
+          'demuxer-max-bytes', '$_filmForwardBytesInMemory');
+      await platform.setProperty(
+          'demuxer-max-back-bytes', '${32 * 1024 * 1024}');
+    } on Object {
+      // The player closed meanwhile.
+    }
   }
 
   /// Jump back to the live edge. Deliberately a second short of it — seeking to
@@ -1597,6 +1623,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// see [_maxReconnectAttempts].
   void _onStreamError(String message) {
     if (!mounted) return;
+    // Not the stream's fault, and opening it again does not help. It arrives
+    // the same way, so a TV whose sound output was busy for a moment (HDMI
+    // changing hands) saw a good film reopened three times and given up on.
+    if (message.contains('audio device')) {
+      _onSoundUnavailable();
+      return;
+    }
     // A stream that never opened may be nothing worse than this particular
     // row of the channel, or this particular hostname. Walk the rest before
     // reporting a failure — doing that by hand is the debugging session this
@@ -1616,6 +1649,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _error = message;
       _reconnecting = false;
       _controlsVisible = true;
+    });
+  }
+
+  int _soundRetries = 0;
+  Timer? _soundTimer;
+
+  /// The device would not play sound. The picture goes on; the sound is tried
+  /// again a few times, since what holds the output usually lets go.
+  void _onSoundUnavailable() {
+    if (_soundRetries >= 3) {
+      _toast('No sound: this device’s sound output is not available.');
+      return;
+    }
+    _soundRetries++;
+    _soundTimer?.cancel();
+    _soundTimer = Timer(Duration(seconds: 2 * _soundRetries), () async {
+      final platform = _player.platform;
+      if (!mounted || platform is! NativePlayer) return;
+      try {
+        // mpv lets go of the track when it cannot play it; choosing it again
+        // opens the output again.
+        final chosen = _selected.audio.id;
+        await platform.setProperty('aid', chosen == 'no' ? 'auto' : chosen);
+      } on Object {
+        // The player closed meanwhile.
+      }
     });
   }
 
@@ -3911,85 +3970,92 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   ],
                 ),
                 const Spacer(),
-                // Center transport.
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // Previous episode (series queues).
-                    if (widget.request.queue.length > 1) ...[
+                // Center transport. Its place is taken while reconnecting, by
+                // the message that says so.
+                Visibility(
+                  visible: !_reconnecting,
+                  maintainSize: true,
+                  maintainAnimation: true,
+                  maintainState: true,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Previous episode (series queues).
+                      if (widget.request.queue.length > 1) ...[
+                        IconButton(
+                          iconSize: 32,
+                          tooltip: 'Previous',
+                          onPressed: _hasPrevious ? _playPrevious : null,
+                          icon: const Icon(Icons.skip_previous),
+                        ),
+                        const SizedBox(width: 16),
+                      ],
+                      // Live gets channel down/up where VOD gets skip back/
+                      // forward: on a channel there is nothing to seek through,
+                      // and zapping is what the position is actually used for.
+                      if (_canZap) ...[
+                        IconButton(
+                          iconSize: 40,
+                          tooltip: 'Channel down',
+                          onPressed: () => _zapBy(-1),
+                          icon: const Icon(Icons.keyboard_arrow_down),
+                        ),
+                        const SizedBox(width: 28),
+                      ],
+                      // Live gains these once the timeshift buffer has something
+                      // to rewind into, so zapping and scrubbing can coexist.
+                      if (!_current.isLive || _canTimeshift) ...[
+                        IconButton(
+                          iconSize: 40,
+                          onPressed: () => _seekRelative(-10),
+                          icon: const Icon(Icons.replay_10),
+                        ),
+                        const SizedBox(width: 28),
+                      ],
                       IconButton(
-                        iconSize: 32,
-                        tooltip: 'Previous',
-                        onPressed: _hasPrevious ? _playPrevious : null,
-                        icon: const Icon(Icons.skip_previous),
+                        focusNode: _playPauseFocus,
+                        iconSize: 64,
+                        onPressed: () {
+                          _player.playOrPause();
+                          _scheduleHide();
+                        },
+                        icon: Icon(_playing
+                            ? Icons.pause_circle_filled
+                            : Icons.play_circle_filled),
                       ),
-                      const SizedBox(width: 16),
+                      if (!_current.isLive || _canTimeshift) ...[
+                        const SizedBox(width: 28),
+                        IconButton(
+                          iconSize: 40,
+                          // Disabled rather than hidden at the live edge, so the
+                          // row does not reflow while you scrub.
+                          onPressed: _current.isLive && _atLiveEdge
+                              ? null
+                              : () => _seekRelative(10),
+                          icon: const Icon(Icons.forward_10),
+                        ),
+                      ],
+                      if (_canZap) ...[
+                        const SizedBox(width: 28),
+                        IconButton(
+                          iconSize: 40,
+                          tooltip: 'Channel up',
+                          onPressed: () => _zapBy(1),
+                          icon: const Icon(Icons.keyboard_arrow_up),
+                        ),
+                      ],
+                      // Next episode (series queues).
+                      if (widget.request.queue.length > 1) ...[
+                        const SizedBox(width: 16),
+                        IconButton(
+                          iconSize: 32,
+                          tooltip: 'Next',
+                          onPressed: _next != null ? _playNext : null,
+                          icon: const Icon(Icons.skip_next),
+                        ),
+                      ],
                     ],
-                    // Live gets channel down/up where VOD gets skip back/
-                    // forward: on a channel there is nothing to seek through,
-                    // and zapping is what the position is actually used for.
-                    if (_canZap) ...[
-                      IconButton(
-                        iconSize: 40,
-                        tooltip: 'Channel down',
-                        onPressed: () => _zapBy(-1),
-                        icon: const Icon(Icons.keyboard_arrow_down),
-                      ),
-                      const SizedBox(width: 28),
-                    ],
-                    // Live gains these once the timeshift buffer has something
-                    // to rewind into, so zapping and scrubbing can coexist.
-                    if (!_current.isLive || _canTimeshift) ...[
-                      IconButton(
-                        iconSize: 40,
-                        onPressed: () => _seekRelative(-10),
-                        icon: const Icon(Icons.replay_10),
-                      ),
-                      const SizedBox(width: 28),
-                    ],
-                    IconButton(
-                      focusNode: _playPauseFocus,
-                      iconSize: 64,
-                      onPressed: () {
-                        _player.playOrPause();
-                        _scheduleHide();
-                      },
-                      icon: Icon(_playing
-                          ? Icons.pause_circle_filled
-                          : Icons.play_circle_filled),
-                    ),
-                    if (!_current.isLive || _canTimeshift) ...[
-                      const SizedBox(width: 28),
-                      IconButton(
-                        iconSize: 40,
-                        // Disabled rather than hidden at the live edge, so the
-                        // row does not reflow while you scrub.
-                        onPressed: _current.isLive && _atLiveEdge
-                            ? null
-                            : () => _seekRelative(10),
-                        icon: const Icon(Icons.forward_10),
-                      ),
-                    ],
-                    if (_canZap) ...[
-                      const SizedBox(width: 28),
-                      IconButton(
-                        iconSize: 40,
-                        tooltip: 'Channel up',
-                        onPressed: () => _zapBy(1),
-                        icon: const Icon(Icons.keyboard_arrow_up),
-                      ),
-                    ],
-                    // Next episode (series queues).
-                    if (widget.request.queue.length > 1) ...[
-                      const SizedBox(width: 16),
-                      IconButton(
-                        iconSize: 32,
-                        tooltip: 'Next',
-                        onPressed: _next != null ? _playNext : null,
-                        icon: const Icon(Icons.skip_next),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
                 const Spacer(),
                 // Seek bar (VOD) — a LIVE badge replaces it for live streams.

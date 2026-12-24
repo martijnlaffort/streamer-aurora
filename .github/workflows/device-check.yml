@@ -123,6 +123,11 @@ jobs:
         env:
           MOCK_MEDIA_BASE: http://127.0.0.1:8083
         run: tool/device_check/serve.sh
+      # The laptop is left without a sound device on purpose: a film has to
+      # play without one.
+      - name: Give the TV a sound device
+        if: matrix.shape == 'tv'
+        run: printf 'pcm.!default { type null }\nctl.!default { type null }\n' > ~/.asoundrc
       - name: Walk through the app
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'

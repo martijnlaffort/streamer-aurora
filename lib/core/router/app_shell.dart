@@ -704,6 +704,7 @@ class _TvRailItemState extends State<_TvRailItem> {
                 child: ClipRect(
                   child: OverflowBox(
                     alignment: Alignment.centerLeft,
+                    minWidth: 0,
                     maxWidth: 200,
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 160),

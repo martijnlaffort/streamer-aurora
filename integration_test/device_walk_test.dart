@@ -285,6 +285,9 @@ Future<void> _walkTv(
   await wait(2);
   await tester.enterText(find.byType(TextField).first, 'bunny');
   await wait(4);
+  // The on-screen keyboard covers most of the list.
+  FocusManager.instance.primaryFocus?.unfocus();
+  await wait(1.5);
   await shot('06-search');
   check(shows('Big Buck Bunny'), 'search finds the film');
   check(find.text('Big Buck Bunny').evaluate().length <= 1,

@@ -90,11 +90,16 @@ class _HomeContent extends ConsumerWidget {
           // Home has no app bar, so the shared tools live in that strip rather
           // than costing a whole bar of height. ShellActions draws nothing on a
           // television, where the rail already carries both.
-          SliverToBoxAdapter(
-            child: Padding(
-              padding:
-                  EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-              child: const Align(
+          //
+          // A SafeArea, which asks for the status bar's height itself: asked
+          // from here, all of Home was rebuilt behind the player every time a
+          // film hid the bars or brought them back.
+          const SliverToBoxAdapter(
+            child: SafeArea(
+              left: false,
+              right: false,
+              bottom: false,
+              child: Align(
                 alignment: Alignment.centerRight,
                 child: ShellActions(),
               ),

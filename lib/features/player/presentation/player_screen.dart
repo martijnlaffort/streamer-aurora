@@ -331,7 +331,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// Focus node for remote/keyboard input. The player is the one screen where
   /// the entire UI is a video surface, so it owns key handling directly rather
   /// than relying on focus traversal between buttons.
-  final _keyboardFocus = FocusNode(debugLabel: 'player-keys');
+  ///
+  /// Out of traversal: it is as large as the screen, so to an arrow pressed on
+  /// a button its middle was the nearest thing in that direction. RIGHT from
+  /// Pause went here instead of to "Audio & subtitles", and the OK after it
+  /// paused the film.
+  final _keyboardFocus =
+      FocusNode(debugLabel: 'player-keys', skipTraversal: true);
 
   /// The play/pause button — the entry point when the remote moves off the
   /// video surface into the on-screen controls. Focusing a concrete control is
@@ -2374,7 +2380,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// TV transport row: UP goes back to the scrubber (or the up-next prompt
   /// when there is no scrubber), and DOWN stays put — there is nothing below,
   /// and letting traversal pick a target is how focus used to land on things
-  /// that were not visible.
+  /// that were not visible. LEFT and RIGHT go to the next button in the row,
+  /// however far away it is, and stop at its ends.
   KeyEventResult _onTvRowKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -2389,6 +2396,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      _scheduleHide();
+      return KeyEventResult.handled;
+    }
+    final right = event.logicalKey == LogicalKeyboardKey.arrowRight;
+    if (right || event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      final buttons = node.traversalDescendants.toList()
+        ..sort((a, b) => a.rect.left.compareTo(b.rect.left));
+      final at = buttons.indexWhere((b) => b.hasFocus);
+      final to = at + (right ? 1 : -1);
+      if (at >= 0 && to >= 0 && to < buttons.length) {
+        buttons[to].requestFocus();
+      }
       _scheduleHide();
       return KeyEventResult.handled;
     }

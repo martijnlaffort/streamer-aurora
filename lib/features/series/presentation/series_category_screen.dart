@@ -80,7 +80,11 @@ class _SeriesCategoryScreenState extends ConsumerState<SeriesCategoryScreen> {
         ],
       ),
       body: PagedPosterGrid<Series>(
-        reloadKey: (widget.categoryId, _sort),
+        reloadKey: (
+          widget.categoryId,
+          _sort,
+          ref.watch(titleLanguageProvider),
+        ),
         pageSize: seriesPageSize,
         fetchPage: _fetchPage,
         itemBuilder: (context, s) {

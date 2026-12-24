@@ -11,6 +11,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
+import '../../../core/language/track_language.dart';
 import '../../../core/platform/screen_orientation.dart';
 import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
@@ -235,6 +236,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// Whether THIS open (first try, reconnect or backup feed) has started.
   bool _startedThisOpen = false;
 
+  /// Fires when a stream that had been playing sits buffering for too long;
+  /// see [_onStall].
+  Timer? _stallTimer;
+
+  /// When this stream recently ran dry, for telling one hiccup from a line
+  /// that cannot keep up.
+  final List<DateTime> _recentStalls = [];
+
+  /// The last seek, by the viewer or by a resume. Buffering right after one is
+  /// expected and says nothing about the line.
+  DateTime _lastSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// Start-up timing and stall counts; see [_PlaybackStats].
   final _stats = _PlaybackStats();
 
@@ -382,6 +395,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _timeshiftBackBytes = 512 * 1024 * 1024;
   static const _timeshiftForwardBytes = 64 * 1024 * 1024;
 
+  /// How far ahead a film is read: about a minute of 4K, several of HD.
+  static const _filmForwardBytes = 192 * 1024 * 1024;
+  static const _filmForwardBytesInMemory = 64 * 1024 * 1024;
+
   /// Timestamp of the newest buffered packet — i.e. where "live" currently is.
   /// Null until mpv reports it, which is also how we know timeshift is working.
   Duration? _liveEdge;
@@ -488,6 +505,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _subs.add(_player.stream.buffering.listen((v) {
       setState(() => _buffering = v);
       _stats.onBuffering(v, afterStart: _everPlayed);
+      _onStall(v);
       if (!v && _everPlayed) _stats.mark('buffer filled');
     }));
     _subs.add(_player.stream.position.listen((v) {
@@ -565,6 +583,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             return;
           }
           setState(() => _liveEdge = edge);
+        }).catchError((Object _) {}),
+      );
+      // Which kind of subtitle is showing; see [_drawPictureSubtitles].
+      unawaited(
+        platform.observeProperty('current-tracks/sub/codec', (codec) async {
+          if (mounted) await _drawPictureSubtitles(platform, codec);
         }).catchError((Object _) {}),
       );
       // Chapters, for the rare file that carries them. A chapter called
@@ -655,6 +679,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _liveEpgTimer?.cancel();
     _reconnectTimer?.cancel();
     _watchdog?.cancel();
+    _stallTimer?.cancel();
     _zapToastTimer?.cancel();
     _scrubCommitTimer?.cancel();
     _flashTimer?.cancel();
@@ -844,6 +869,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (target == null) return;
     _resumeSeeks++;
     _resumeSeekAt = DateTime.now();
+    _lastSeekAt = _resumeSeekAt;
     _resumeLandedAt = null;
     _player.seek(target);
     // The jump to the resume point is not playback; measure from there.
@@ -926,6 +952,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// otherwise rewinding right after a resume would be "corrected" back.
   void _userSeek(Duration target) {
     _abandonResume();
+    _lastSeekAt = DateTime.now();
     _player.seek(target);
   }
 
@@ -943,7 +970,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final wantAudio = _prefs.preferredAudioLang;
     if (wantAudio != null) {
       final match =
-          audio.where((t) => _langMatches(t.language, wantAudio)).firstOrNull;
+          audio.where((t) => _inLanguage(t.language, t.title, wantAudio))
+              .firstOrNull;
       if (match != null) _player.setAudioTrack(match);
     }
 
@@ -955,19 +983,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _player.setSubtitleTrack(SubtitleTrack.no());
     } else if (wantSubs != null) {
       final match =
-          subs.where((t) => _langMatches(t.language, wantSubs)).firstOrNull;
+          subs.where((t) => _inLanguage(t.language, t.title, wantSubs))
+              .firstOrNull;
       if (match != null) _player.setSubtitleTrack(match);
     }
   }
 
-  /// Tolerant tag comparison: "en" matches "eng", "nl" matches "nld"/"dut"
-  /// won't (different codes) — prefix matching both ways covers the common
-  /// 2-vs-3-letter cases panels actually produce.
-  bool _langMatches(String? trackLang, String preferred) {
-    if (trackLang == null || trackLang.isEmpty) return false;
-    final t = trackLang.toLowerCase();
-    final p = preferred.toLowerCase();
-    return t == p || t.startsWith(p) || p.startsWith(t);
+  /// Whether a track is in [wanted], going by its tag or, when it has none, by
+  /// a title that is simply the language's name.
+  bool _inLanguage(String? tag, String? title, String wanted) =>
+      sameLanguage(tag, wanted) ||
+      (canonicalLanguage(tag) == null && sameLanguage(title, wanted));
+
+  /// Lets mpv draw subtitles that are pictures (Blu-ray, DVD and broadcast).
+  ///
+  /// Text subtitles are drawn by Flutter, from the text mpv hands over, and mpv
+  /// is told to draw none itself. A picture subtitle has no text, so with that
+  /// setting it was selected, listed as on, and never seen. It is switched on
+  /// for those tracks only: for a text track both would draw it.
+  Future<void> _drawPictureSubtitles(
+      NativePlayer platform, String? codec) async {
+    try {
+      await platform.setProperty(
+          'sub-visibility', isPictureSubtitle(codec) ? 'yes' : 'no');
+    } on Object {
+      // The player closed meanwhile.
+    }
   }
 
   Future<void> _savePreferences(Preferences prefs) async {
@@ -1023,9 +1064,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _candidateIndex = 0;
         _switchingFeed = false;
       }
+      _recentStalls.clear();
     });
     _upNextTimer?.cancel();
     _liveEpgTimer?.cancel();
+    _stallTimer?.cancel();
     _externalSubtitle = null;
     try {
       final account = await ref.read(activeAccountProvider.future);
@@ -1233,11 +1276,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _armWatchdog() {
     _watchdog?.cancel();
     if (_candidateIndex + 1 >= _candidates.length) return; // nothing to switch to
-    _watchdog = Timer(_watchdogBudget, () {
-      if (!mounted || _everPlayed) return;
+    // A stream that has played before gets longer: it is known to work, and a
+    // slow reconnect is a poor reason to move to a lesser copy.
+    _watchdog = Timer(_everPlayed ? _watchdogBudget * 3 : _watchdogBudget, () {
+      if (!mounted || _startedThisOpen) return;
       debugPrint('Candidate $_candidateIndex produced no playback; switching.');
       _tryNextCandidate();
     });
+  }
+
+  /// How long a playing stream may sit empty before a backup is tried.
+  static const _stallBudget = Duration(seconds: 12);
+
+  /// This many stalls in [_stallWindow] means the line cannot carry this feed.
+  static const _maxStalls = 3;
+  static const _stallWindow = Duration(minutes: 2);
+
+  /// Playback ran dry, or recovered.
+  ///
+  /// What Netflix does by lowering the quality, a line can only do by switching
+  /// to another copy: the list is in order of quality, so the next one is
+  /// lighter as well as different. Only when there is one; otherwise waiting is
+  /// all there is.
+  void _onStall(bool buffering) {
+    _stallTimer?.cancel();
+    if (!buffering ||
+        !_startedThisOpen ||
+        !_playing ||
+        _candidateIndex + 1 >= _candidates.length) {
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastSeekAt) < const Duration(seconds: 6)) return;
+    _recentStalls
+      ..removeWhere((t) => now.difference(t) > _stallWindow)
+      ..add(now);
+    if (_recentStalls.length >= _maxStalls) {
+      _switchFeed('This stream keeps stopping. Trying another version.');
+      return;
+    }
+    _stallTimer = Timer(_stallBudget, () {
+      if (!mounted || !_buffering || !_playing) return;
+      _switchFeed('This stream stopped. Trying another version.');
+    });
+  }
+
+  void _switchFeed(String reason) {
+    if (_tryNextCandidate()) _toast(reason);
   }
 
   /// The current media has really started: a decoded frame, or a clock that
@@ -1423,10 +1508,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// Live gets a large disk-backed BACK-buffer, which is what makes pause and
   /// rewind possible on a stream the server will not let you seek in;
-  /// `force-seekable` is what stops mpv refusing the seek outright. VOD is
-  /// explicitly put back to a small in-memory buffer, because the server can
-  /// seek it properly and leaving a half-gigabyte scratch file behind for
-  /// something that never needs one would be careless.
+  /// `force-seekable` is what stops mpv refusing the seek outright. A film gets
+  /// a large FORWARD buffer instead: 32 MB in memory was ten seconds of 4K, so
+  /// any dip in the connection longer than that stopped the picture. On disk
+  /// for the same reason as live; mpv removes the file as soon as it is opened,
+  /// so nothing is left behind.
   ///
   /// Every call is individually tolerant of failure: an older libmpv may not
   /// know a property, and the correct outcome there is "no timeshift", not "no
@@ -1441,15 +1527,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
     }
 
-    if (!live) {
-      await set('cache-on-disk', 'no');
-      await set('demuxer-max-back-bytes', '${32 * 1024 * 1024}');
-      _stats.cacheMode = 'memory';
-      return;
-    }
+    // After running dry, wait for a few seconds of video rather than the one
+    // second mpv waits by default. One longer pause is easier to sit through
+    // than a string of short ones.
+    await set('cache-pause-wait', live ? '2' : '4');
 
-    // Scratch space for the back-buffer. Falls back to a RAM-only buffer if the
-    // directory cannot be resolved, which still gives a short rewind window.
+    // Scratch space. Falls back to a buffer in memory if the directory cannot
+    // be resolved, which for live still gives a short rewind window.
     String? dir;
     try {
       dir = '${(await getTemporaryDirectory()).path}/dawn-timeshift';
@@ -1458,9 +1542,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       dir = null;
     }
     await set('cache', 'yes');
-    if (dir != null) {
-      await set('cache-dir', dir);
-      await set('cache-on-disk', 'yes');
+    if (dir != null) await set('cache-dir', dir);
+    await set('cache-on-disk', dir != null ? 'yes' : 'no');
+    if (!live) {
+      await set('demuxer-max-bytes',
+          '${dir != null ? _filmForwardBytes : _filmForwardBytesInMemory}');
+      await set('demuxer-max-back-bytes', '${32 * 1024 * 1024}');
+      _stats.cacheMode = dir != null ? 'disk (film)' : 'memory (film)';
+      return;
     }
     await set('demuxer-max-back-bytes', '$_timeshiftBackBytes');
     await set('demuxer-max-bytes', '$_timeshiftForwardBytes');
@@ -1517,6 +1606,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _scheduleReconnect();
       return;
     }
+    // This copy is gone for good. Another may not be: a channel that died
+    // halfway used to end on the error screen with its backups untried.
+    if (_everPlayed && _tryNextCandidate()) return;
     setState(() {
       _error = message;
       _reconnecting = false;
@@ -1551,7 +1643,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_current.isLive) {
       if (_reconnectAttempt < _maxReconnectAttempts) {
         _scheduleReconnect();
-      } else {
+      } else if (!_tryNextCandidate()) {
         setState(() {
           _error = 'The channel stopped responding.';
           _reconnecting = false;
@@ -1962,6 +2054,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (key == LogicalKeyboardKey.mediaTrackPrevious) {
       if (_hasPrevious) _playPrevious();
       _wake();
+      return true;
+    }
+    // The subtitle and audio keys many TV remotes have, and the menu key of
+    // those that do not: straight to the panel, from anywhere.
+    if (key == LogicalKeyboardKey.closedCaptionToggle ||
+        key == LogicalKeyboardKey.subtitle ||
+        key == LogicalKeyboardKey.mediaAudioTrack ||
+        key == LogicalKeyboardKey.contextMenu) {
+      if (_error == null) unawaited(_showLanguages());
       return true;
     }
     if (key == LogicalKeyboardKey.channelUp ||
@@ -2466,16 +2567,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   // --- Track selection -------------------------------------------------------
 
-  String _audioLabel(AudioTrack track) {
-    if (track.id == 'auto') return 'Auto';
-    if (track.id == 'no') return 'None';
-    return [track.language, track.title].whereType<String>().join(' — ');
-  }
-
-  String _subtitleLabel(SubtitleTrack track) {
-    if (track.id == 'auto') return 'Auto';
-    if (track.id == 'no') return 'Off';
-    return [track.language, track.title].whereType<String>().join(' — ');
+  /// The id of the track that is really playing, for `aid` or `sid`.
+  ///
+  /// media_kit reports `auto` until someone picks a track, which left the panel
+  /// ticking "Auto" and never saying which language was on. mpv knows.
+  Future<String?> _playingTrack(String property) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return null;
+    try {
+      final id = await platform.getProperty(property);
+      return id.isEmpty ? null : id;
+    } on Object {
+      return null;
+    }
   }
 
   Future<void> _selectAudioTrack(AudioTrack track) async {
@@ -2509,25 +2613,42 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   /// Audio and subtitles, together in one panel (see [AudioSubtitlePanel]).
-  void _showLanguages() {
-    final audio =
+  Future<void> _showLanguages() async {
+    final playingAudio = await _playingTrack('aid');
+    final playingSubtitle = await _playingTrack('sid');
+    if (!mounted) return;
+    final audioOptions =
         _tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
     final subs =
         _tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
-    final audioOptions = [AudioTrack.auto(), ...audio];
     final subtitleOptions = [SubtitleTrack.no(), ...subs];
-    showPlayerPanel<void>(
+    String selected(String chosen, String? playing, Iterable<String> ids) =>
+        ids.contains(chosen)
+            ? chosen
+            : playing != null && ids.contains(playing)
+                ? playing
+                : chosen;
+    unawaited(showPlayerPanel<void>(
       context,
       maxWidth: 640,
       child: AudioSubtitlePanel(
-        audio: [
-          for (final t in audioOptions) TrackOption(t.id, _audioLabel(t)),
-        ],
+        audio: _named('Audio', [
+          for (final t in audioOptions) (t.id, t.language, t.title),
+        ]),
         subtitles: [
-          for (final t in subtitleOptions) TrackOption(t.id, _subtitleLabel(t)),
+          TrackOption(subtitleOptions.first.id, 'Off'),
+          ..._named('Subtitle', [
+            for (final t in subs) (t.id, t.language, t.title),
+          ]),
         ],
-        selectedAudio: _selected.audio.id,
-        selectedSubtitle: _selected.subtitle.id,
+        selectedAudio: selected(_selected.audio.id, playingAudio,
+            audioOptions.map((t) => t.id)),
+        selectedSubtitle: selected(
+            _selected.subtitle.id == 'auto' && playingSubtitle == 'no'
+                ? 'no'
+                : _selected.subtitle.id,
+            playingSubtitle,
+            subtitleOptions.map((t) => t.id)),
         onAudio: (id) =>
             _selectAudioTrack(audioOptions.firstWhere((t) => t.id == id)),
         onSubtitle: (id) => _selectSubtitleTrack(
@@ -2552,7 +2673,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             .save(saved.copyWith(audioDelayMs: _prefs.audioDelayMs));
         ref.invalidate(preferencesProvider);
       }
-    });
+    }));
+  }
+
+  /// Tracks with names a viewer can choose by. Two that come out the same
+  /// ("Dutch" and "Dutch") are numbered, so neither looks like a mistake.
+  static List<TrackOption> _named(
+      String kind, List<(String, String?, String?)> tracks) {
+    final names = [
+      for (final (i, (_, language, title)) in tracks.indexed)
+        trackName(
+            kind: kind, number: i + 1, language: language, title: title),
+    ];
+    final seen = <String, int>{};
+    return [
+      for (final (i, (id, _, _)) in tracks.indexed)
+        TrackOption(
+          id,
+          names.where((n) => n == names[i]).length == 1
+              ? names[i]
+              : '${names[i]} ${seen[names[i]] = (seen[names[i]] ?? 0) + 1}',
+        ),
+    ];
   }
 
   /// Whether there is a series to pick episodes from: an episode, queued with

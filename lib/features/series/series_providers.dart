@@ -51,6 +51,7 @@ final seriesCategoryRailProvider =
   final account = await ref.watch(activeAccountProvider.future);
   if (account == null) return const [];
   final catalog = ref.watch(catalogRepositoryProvider);
+  ref.watch(titleLanguageProvider); // The rail lists one version per series.
 
   // See movieCategoryRailProvider — a different slice per session, salted so
   // the rails do not all turn the page together.

@@ -3,6 +3,8 @@ import 'dart:developer' as developer;
 
 import 'package:drift/drift.dart';
 
+import '../../core/matching/search_rank.dart' show Popularity;
+import '../../core/matching/title_language.dart';
 import '../../core/matching/title_match.dart';
 import '../../domain/models/models.dart';
 import '../db/app_database.dart';
@@ -35,6 +37,7 @@ class DiscoveryRepository {
     WikipediaTrendingSource? wikipedia,
     DateTime Function()? clock,
     this.listTtl = const Duration(hours: 12),
+    this._titleLanguage,
   })  : _wikipedia = wikipedia ?? WikipediaTrendingSource(),
         _clock = clock ?? (() => DateTime.now().toUtc());
 
@@ -46,6 +49,10 @@ class DiscoveryRepository {
   final TmdbSource? Function() _tmdbFactory;
   final DateTime Function() _clock;
   final Duration listTtl;
+
+  /// The viewer's language for titles; see [CatalogRepository]. A rail entry
+  /// opens one version, and this is the one it should be.
+  final String? Function()? _titleLanguage;
 
   /// Rows read per page while walking the catalogue. Big enough that 150k rows
   /// is ~30 queries, small enough that no page is a memory event.
@@ -282,11 +289,14 @@ class DiscoveryRepository {
   ) async {
     final accountCol = _db.moviesTable.accountId.name; // same names on all
     final posterCol = _db.moviesTable.posterUrl.name;
+    final primary = _titleLanguage?.call();
+    // How good the version found so far is, per slot.
+    final quality = <(String, int), int>{};
     var afterRowId = 0;
     while (true) {
       final page = await _db.customSelect(
         'SELECT rowid AS rid, id AS id, name AS name, year AS year, '
-        '$posterCol AS poster FROM $table '
+        '$posterCol AS poster, title_lang AS lang FROM $table '
         'WHERE $accountCol = ? AND rowid > ? ORDER BY rowid LIMIT $_scanPage',
         variables: [
           Variable.withString(account.id),
@@ -308,9 +318,17 @@ class DiscoveryRepository {
           if (!target.key.matches(localKey)) continue;
           final slot = (target.listId, target.rank);
           // A playlist usually carries the same film several times (qualities,
-          // languages). Keep the first hit, but upgrade to one with artwork —
-          // a rail of grey placeholders defeats the purpose.
-          if (!found.containsKey(slot) || hasPoster) {
+          // languages). The viewer's own language wins, then a version with
+          // artwork — a rail of grey placeholders defeats the purpose.
+          final score = (primary == null
+                      ? 0
+                      : titleLanguageRank(
+                          row.readNullable<String>('lang'), primary)) *
+                  2 +
+              (hasPoster ? 1 : 0);
+          final best = quality[slot];
+          if (best == null || score > best) {
+            quality[slot] = score;
             found[slot] = row.read<String>('id');
           }
         }
@@ -318,6 +336,47 @@ class DiscoveryRepository {
       // Let the UI breathe between pages; this runs while Home is on screen.
       await Future<void>.delayed(Duration.zero);
     }
+  }
+
+  // --- Popularity ------------------------------------------------------------
+
+  /// How well known the titles on the stored lists are.
+  Future<List<(TitleKey, Popularity)>> popularity(DiscoveryKind kind) async {
+    final rows = await (_db.discoveryTitlesTable.select()
+          ..where((t) => t.kind.equalsValue(kind)))
+        .get();
+    return [
+      for (final row in rows)
+        (
+          titleKeyFor(row.title, year: row.year),
+          Popularity(
+            votes: row.voteCount ?? 0,
+            // An award list says nothing about how popular its films are now.
+            rank: row.listId.startsWith('canon-') ||
+                    row.listId.contains('-top-') ||
+                    row.listId.contains('-new-')
+                ? null
+                : row.rank,
+          ),
+        ),
+    ];
+  }
+
+  /// How well known titles matching [query] are, according to TMDB. Empty
+  /// without a key.
+  Future<List<(TitleKey, Popularity)>> searchPopularity(
+      String query, DiscoveryKind kind) async {
+    final tmdb = _tmdbFactory();
+    if (tmdb == null) return const [];
+    final titles =
+        await tmdb.search(query, isTv: kind == DiscoveryKind.series);
+    return [
+      for (final t in titles)
+        (
+          titleKeyFor(t.title, year: t.year),
+          Popularity(votes: t.voteCount ?? 0),
+        ),
+    ];
   }
 
   // --- Reads -----------------------------------------------------------------

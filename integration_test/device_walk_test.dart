@@ -25,9 +25,20 @@ const _tv = bool.fromEnvironment('DAWN_FORCE_TV');
 
 late WidgetTester _tester;
 
-/// Lets the app run for [seconds] of real time.
+/// Lets the app run for [seconds] of real time. Not `tester.pump`, which waits
+/// for a frame and so forever once the app is behind a system dialog.
 Future<void> wait(num seconds) =>
-    _tester.pump(Duration(milliseconds: (seconds * 1000).round()));
+    Future<void>.delayed(Duration(milliseconds: (seconds * 1000).round()));
+
+/// Runs one step, and says which one it was when it does not come back.
+Future<T> step<T>(String name, Future<T> Function() run,
+    {int seconds = 90}) async {
+  _marker('LOG:$name');
+  return run().timeout(Duration(seconds: seconds), onTimeout: () async {
+    await shot('stuck-${name.replaceAll(' ', '-')}');
+    fail('"$name" did not finish in $seconds seconds');
+  });
+}
 
 void _marker(String text) {
   // ignore: avoid_print
@@ -92,13 +103,15 @@ void main() {
       createdAt: DateTime.now().toUtc(),
     );
     final accounts = container.read(accountRepositoryProvider);
-    await accounts.saveAccount(account);
-    await accounts.setActiveAccount(account.id);
+    await step('save the account', () => accounts.saveAccount(account));
+    await step(
+        'make it active', () => accounts.setActiveAccount(account.id));
     container.invalidate(accountsProvider);
     container.invalidate(activeAccountProvider);
     final catalog = container.read(catalogRepositoryProvider);
     for (final kind in CatalogKind.values) {
-      await catalog.refreshCatalog(account, kinds: {kind});
+      await step('fetch ${kind.name}',
+          () => catalog.refreshCatalog(account, kinds: {kind}));
     }
     container.invalidate(activeHasLiveProvider);
     container.invalidate(activeHasSeriesProvider);
@@ -122,8 +135,9 @@ void main() {
 
     // The film: play it, then reach the languages with the remote only.
     router.go('/');
-    final films = await catalog.searchMovies(account, 'EN - Big Buck');
-    router.push('/movie/${films.first.id}');
+    final films = await step(
+        'find the film', () => catalog.searchMovies(account, 'EN - Big Buck'));
+    router.push('/movie/${films.first.item.id}');
     await wait(4);
     await shot('05-film');
     if (_tv) {

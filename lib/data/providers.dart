@@ -4,6 +4,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/language/content_language.dart';
+import '../core/matching/title_language.dart' show allTitleLanguages;
 import '../domain/models/models.dart';
 import 'db/app_database.dart';
 import 'db/credential_store.dart';
@@ -66,7 +67,89 @@ final catalogRepositoryProvider = Provider<CatalogRepository>((ref) {
     sourceFactory: ref.watch(sourceFactoryProvider),
     // Background refreshes wait while a video plays.
     playback: ref.watch(playbackActivityProvider),
+    titleLanguage: () => ref.read(titleLanguageProvider),
   );
+});
+
+/// The language films and series are listed in, or null for every version.
+///
+/// The viewer's choice, else the device's own language. Anything that lists
+/// titles watches this as well as the repository, which only reads it.
+final titleLanguageProvider = Provider<String?>((ref) {
+  final chosen = ref.watch(
+      preferencesProvider.select((prefs) => prefs.value?.titleLanguage));
+  if (chosen == allTitleLanguages) return null;
+  return chosen ?? deviceTitleLanguage();
+});
+
+/// The title language that goes with this device's own language.
+String deviceTitleLanguage() =>
+    contentLanguageOfLocale(PlatformDispatcher.instance.locale.languageCode);
+
+/// Whether the Movies or Series tab also lists the categories in languages the
+/// viewer did not choose. Off at every launch: it is a look around, not a
+/// setting.
+class ShowOtherLanguages extends Notifier<bool> {
+  ShowOtherLanguages(this.type);
+
+  final CategoryType type;
+
+  @override
+  bool build() {
+    // A different source or language starts from its own default.
+    ref.watch(activeAccountProvider.select((account) => account.value?.id));
+    ref.watch(titleLanguageProvider);
+    return false;
+  }
+
+  void toggle() => state = !state;
+}
+
+final showOtherLanguagesProvider =
+    NotifierProvider.family<ShowOtherLanguages, bool, CategoryType>(
+        ShowOtherLanguages.new);
+
+/// The film or series categories whose name says they are in a language the
+/// viewer did not choose, and that are therefore folded away.
+///
+/// Empty for live TV, when every version is wanted, when the viewer has set
+/// their own list of languages, and when folding would leave nothing: a line
+/// without a single category in the viewer's language should not look empty.
+List<Category> otherLanguageCategories(
+  List<Category> categories, {
+  required CategoryType type,
+  required String? titleLanguage,
+  required bool languagesChosen,
+}) {
+  if (type == CategoryType.live || titleLanguage == null || languagesChosen) {
+    return const [];
+  }
+  String codeOf(Category c) => detectContentLanguage(c.name).code;
+  if (!categories.any((c) => codeOf(c) == titleLanguage)) return const [];
+  return [
+    for (final c in categories)
+      if (codeOf(c) != titleLanguage && codeOf(c) != ContentLanguage.other.code)
+        c,
+  ];
+}
+
+/// How many categories [otherLanguageCategories] folds away right now.
+final otherLanguageCountProvider =
+    FutureProvider.family<int, CategoryType>((ref, type) async {
+  final account = await ref.watch(activeAccountProvider.future);
+  if (account == null) return 0;
+  final all =
+      await ref.watch(catalogRepositoryProvider).categories(account, type);
+  final overrides = await ref.watch(catalogOverridesProvider.future);
+  return otherLanguageCategories(
+    [
+      for (final c in all)
+        if (!overrides.hiddenCategories.contains(c.id)) c,
+    ],
+    type: type,
+    titleLanguage: ref.watch(titleLanguageProvider),
+    languagesChosen: await ref.watch(contentLanguageFilterProvider.future) != null,
+  ).length;
 });
 
 final epgRepositoryProvider = Provider<EpgRepository>((ref) {
@@ -109,6 +192,7 @@ final discoveryRepositoryProvider = Provider<DiscoveryRepository>((ref) {
       return TmdbSource(
           apiKey: key, region: _resolveRegion(prefs?.discoveryRegion));
     },
+    titleLanguage: () => ref.read(titleLanguageProvider),
   );
 });
 
@@ -301,9 +385,26 @@ Future<List<Category>> visibleCategories(Ref ref, CategoryType type) async {
             if (enabled.contains(detectContentLanguage(c.name).code)) c,
         ];
   final overrides = await ref.watch(catalogOverridesProvider.future);
-  if (overrides.isEmpty) return byLanguage;
+  // The viewer's own language first; the others are one button away at the
+  // end of the list, and in search.
+  final others = otherLanguageCategories(
+    byLanguage,
+    type: type,
+    titleLanguage: ref.watch(titleLanguageProvider),
+    languagesChosen: enabled != null,
+  ).toSet();
+  final showOthers = others.isNotEmpty &&
+      ref.watch(showOtherLanguagesProvider(type));
+  final listed = others.isEmpty
+      ? byLanguage
+      : [
+          for (final c in byLanguage)
+            if (!others.contains(c)) c,
+          if (showOthers) ...others,
+        ];
+  if (overrides.isEmpty) return listed;
   final visible =
-      overrides.applyToCategories(byLanguage, idOf: (Category c) => c.id);
+      overrides.applyToCategories(listed, idOf: (Category c) => c.id);
   return [
     for (final c in visible)
       Category(
@@ -370,16 +471,30 @@ final allowedCategoryIdsProvider =
     FutureProvider.family<Set<String>?, CategoryType>((ref, type) async {
   final enabled = await ref.watch(contentLanguageFilterProvider.future);
   final overrides = await ref.watch(catalogOverridesProvider.future);
-  // Null means "no restriction", which is only true when neither the language
-  // filter nor a hidden category is narrowing things.
-  if (enabled == null && overrides.hiddenCategories.isEmpty) return null;
   final account = await ref.watch(activeAccountProvider.future);
   if (account == null) return null;
   final cats =
       await ref.watch(catalogRepositoryProvider).categories(account, type);
+  final folded = ref.watch(showOtherLanguagesProvider(type))
+      ? const <Category>{}
+      : otherLanguageCategories(
+          cats,
+          type: type,
+          titleLanguage: ref.watch(titleLanguageProvider),
+          languagesChosen: enabled != null,
+        ).toSet();
+  // Null means "no restriction", which is only true when neither the language
+  // filter, nor the viewer's language, nor a hidden category is narrowing
+  // things.
+  if (enabled == null &&
+      folded.isEmpty &&
+      overrides.hiddenCategories.isEmpty) {
+    return null;
+  }
   return {
     for (final c in cats)
       if (!overrides.hiddenCategories.contains(c.id) &&
+          !folded.contains(c) &&
           (enabled == null ||
               enabled.contains(detectContentLanguage(c.name).code)))
         c.id,

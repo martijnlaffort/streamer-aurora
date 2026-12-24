@@ -10,6 +10,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/duration_format.dart';
 import '../../../core/widgets/focus_highlight.dart';
 import '../../../core/widgets/my_list_button.dart';
+import '../../../core/widgets/versions_button.dart';
 import '../../../data/providers.dart';
 import '../../../core/matching/title_label.dart';
 import '../../../domain/models/models.dart';
@@ -223,6 +224,20 @@ class _MovieDetail extends ConsumerWidget {
                   ),
                 ),
               ],
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: VersionsButton<Movie>(
+                  versions:
+                      ref.watch(movieVersionsProvider(movie.id)).value ??
+                          const [],
+                  currentId: movie.id,
+                  idOf: (m) => m.id,
+                  nameOf: (m) => m.name,
+                  // In place of this page: BACK should return to the list, not
+                  // walk through every version looked at.
+                  onPicked: (id) => context.pushReplacement('/movie/$id'),
+                ),
+              ),
               if (movie.plot != null) ...[
                 const SizedBox(height: 28),
                 Text(movie.plot!,

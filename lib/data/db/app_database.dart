@@ -2,7 +2,9 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:drift_flutter/drift_flutter.dart';
 
+import '../../core/language/content_language.dart';
 import '../../core/matching/channel_variant.dart';
+import '../../core/matching/title_language.dart';
 import '../../domain/models/discovery.dart' show DiscoveryKind;
 import '../../domain/models/content_key.dart' show kLegacyLocalAccountId;
 import '../../domain/models/enums.dart';
@@ -77,6 +79,14 @@ class MoviesTable extends Table {
   IntColumn get addedAtMillisUtc => integer().nullable()();
   IntColumn get cachedAtMillisUtc => integer()();
 
+  /// The same for every version of one film (see `titleGroupKey`), so a list
+  /// can show one entry per film in SQL, before paging.
+  TextColumn get titleKey => text().nullable()();
+
+  /// The version's language: a ContentLanguage code or `MULTI`, from the name
+  /// or else from its category. Null when neither says.
+  TextColumn get titleLang => text().nullable()();
+
   @override
   Set<Column> get primaryKey => {accountId, id};
 }
@@ -98,6 +108,10 @@ class SeriesTable extends Table {
   TextColumn get genre => text().nullable()();
   TextColumn get cast => text().nullable()();
   IntColumn get cachedAtMillisUtc => integer()();
+
+  /// See [MoviesTable.titleKey] and [MoviesTable.titleLang].
+  TextColumn get titleKey => text().nullable()();
+  TextColumn get titleLang => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {accountId, id};
@@ -243,6 +257,10 @@ class PreferencesTable extends Table {
 
   /// The player's stats overlay, device-local (schema v21). Null → off.
   BoolColumn get showPlaybackStats => boolean().nullable()();
+
+  /// The language films and series are listed in: a ContentLanguage code, or
+  /// `ALL` for every version. Null follows the device's own language.
+  TextColumn get titleLanguage => text().nullable()();
 
   /// App state, not a user preference — which account the UI is showing.
   TextColumn get activeAccountId => text().nullable()();
@@ -559,7 +577,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.open() : super(driftDatabase(name: 'aurora'));
 
   @override
-  int get schemaVersion => 22;
+  int get schemaVersion => 23;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -715,6 +733,21 @@ class AppDatabase extends _$AppDatabase {
           // account `local`; nothing can open those files any more, so the
           // rows go. No table changes.
           if (from < 22) await _deleteLocalFileRows();
+          // v23: one entry per film and series, in the viewer's language.
+          // Backfilled here: a row without a key would never be grouped until
+          // its category happened to be fetched again.
+          if (from < 23) {
+            await m.addColumn(moviesTable, moviesTable.titleKey);
+            await m.addColumn(moviesTable, moviesTable.titleLang);
+            await m.addColumn(seriesTable, seriesTable.titleKey);
+            await m.addColumn(seriesTable, seriesTable.titleLang);
+            await m.addColumn(
+                preferencesTable, preferencesTable.titleLanguage);
+            await _backfillTitleKeys(moviesTable.actualTableName);
+            await _backfillTitleKeys(seriesTable.actualTableName);
+            await tagTitleLanguages(CategoryType.vod);
+            await tagTitleLanguages(CategoryType.series);
+          }
         },
         beforeOpen: (details) async {
           // Indexes for the hot catalog queries. Without them every Home rail
@@ -735,6 +768,11 @@ class AppDatabase extends _$AppDatabase {
               [mv.accountId.name, mv.rating.name]);
           await ix('idx_mv_acct_added', mv.actualTableName,
               [mv.accountId.name, mv.addedAtMillisUtc.name]);
+          // Finding the other versions of a title, for every row of a list.
+          await ix('idx_mv_acct_key', mv.actualTableName,
+              [mv.accountId.name, mv.titleKey.name]);
+          await ix('idx_sr_acct_key', sr.actualTableName,
+              [sr.accountId.name, sr.titleKey.name]);
           await ix('idx_sr_acct_cat', sr.actualTableName,
               [sr.accountId.name, sr.categoryId.name, sr.name.name]);
           await ix('idx_sr_acct_name', sr.actualTableName,
@@ -804,6 +842,65 @@ class AppDatabase extends _$AppDatabase {
         }
       });
       if (rows.length < pageSize) break;
+    }
+  }
+
+  /// Fills in the v23 title keys for films or series cached before them. Paged,
+  /// and written with raw statements: the row classes describe today's table.
+  Future<void> _backfillTitleKeys(String table) async {
+    const pageSize = 2000;
+    var after = 0;
+    while (true) {
+      final rows = await customSelect(
+        'SELECT rowid AS rid, name AS name, year AS year FROM $table '
+        'WHERE rowid > ? ORDER BY rowid LIMIT $pageSize',
+        variables: [Variable.withInt(after)],
+      ).get();
+      if (rows.isEmpty) return;
+      await transaction(() async {
+        for (final row in rows) {
+          after = row.read<int>('rid');
+          final name = row.read<String>('name');
+          await customStatement(
+            'UPDATE $table SET title_key = ?, title_lang = ? WHERE rowid = ?',
+            [
+              titleGroupKey(name, year: row.readNullable<int>('year')),
+              titleLanguageOf(name),
+              after,
+            ],
+          );
+        }
+      });
+    }
+  }
+
+  /// Gives films ([CategoryType.vod]) or series whose name says no language
+  /// the language of their category (`NL | Films`).
+  ///
+  /// Limited to one account, and to one category, when those are given. Has to
+  /// follow every write of catalogue rows, which leave the column as the name
+  /// alone would have it.
+  Future<void> tagTitleLanguages(CategoryType type,
+      {String? accountId, String? categoryId}) async {
+    final table = type == CategoryType.series
+        ? seriesTable.actualTableName
+        : moviesTable.actualTableName;
+    final rows = await (select(categoriesTable)
+          ..where((t) {
+            Expression<bool> scope = t.type.equalsValue(type);
+            if (accountId != null) scope = scope & t.accountId.equals(accountId);
+            if (categoryId != null) scope = scope & t.id.equals(categoryId);
+            return scope;
+          }))
+        .get();
+    for (final row in rows) {
+      final language = detectContentLanguage(row.name).code;
+      if (language == ContentLanguage.other.code) continue;
+      await customStatement(
+        'UPDATE $table SET title_lang = ? '
+        'WHERE account_id = ? AND category_id = ? AND title_lang IS NULL',
+        [language, row.accountId, row.id],
+      );
     }
   }
 

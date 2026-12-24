@@ -8,6 +8,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../core/widgets/shell_actions.dart';
 import '../../../core/widgets/category_rails_view.dart';
+import '../../../core/widgets/other_languages_button.dart';
 import '../../../core/widgets/poster_card.dart';
 import '../../../core/matching/title_label.dart';
 import '../../../data/providers.dart';
@@ -53,6 +54,7 @@ class SeriesScreen extends ConsumerWidget {
           },
           child: CategoryRailsView(
             categories: list,
+            footer: const OtherLanguagesButton(type: CategoryType.series),
             railBuilder: (context, category) =>
                 SeriesCategoryRail(category: category),
           ),

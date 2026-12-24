@@ -114,6 +114,7 @@ final seasonalRailProvider =
   if (account == null) return null;
 
   final allowed = await ref.watch(allowedCategoryIdsProvider(CategoryType.vod).future);
+  ref.watch(titleLanguageProvider);
   final pool = await ref.watch(catalogRepositoryProvider).moviesByKeywords(
         account,
         genreKeywords: season.genreKeywords,

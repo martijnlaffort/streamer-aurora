@@ -72,6 +72,7 @@ final movieCategoryRailProvider =
   final account = await ref.watch(activeAccountProvider.future);
   if (account == null) return const [];
   final catalog = ref.watch(catalogRepositoryProvider);
+  ref.watch(titleLanguageProvider); // The rail lists one version per film.
 
   // Show a different slice of the category each session, so a tab of rails is
   // not the same 15 posters per category forever. Salted with the category id

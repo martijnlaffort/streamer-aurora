@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/language/content_language.dart';
+import '../../../core/matching/title_language.dart';
 import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_view.dart';
@@ -50,7 +52,7 @@ const _languages = <(String?, String)>[
 /// everything a normal viewer never needs lives under [advanced].
 enum SettingsSection {
   playback('Playback', Icons.play_circle_outline),
-  audio('Audio & subtitles', Icons.subtitles_outlined),
+  audio('Languages & subtitles', Icons.subtitles_outlined),
   channels('Channels & guide', Icons.live_tv_outlined),
   appearance('Appearance', Icons.palette_outlined),
   devices('Devices & sync', Icons.devices_outlined),
@@ -304,6 +306,35 @@ String _languageLabel(String? code) {
       code;
 }
 
+/// The language to list films and series in. The common ones on lines come
+/// from [knownContentLanguages]; "every version" is the way to turn it off.
+Future<String?> _pickTitleLanguage(BuildContext context, String current) {
+  final options = [
+    for (final l in knownContentLanguages) (l.code, l.label),
+    (allTitleLanguages, 'Every language (list every version)'),
+  ];
+  return showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      backgroundColor: AppColors.surface,
+      title: const Text('Films and series in'),
+      children: [
+        for (final (code, label) in options)
+          RadioListTile<String>(
+            autofocus: code == current,
+            value: code,
+            // ignore: deprecated_member_use
+            groupValue: current,
+            // ignore: deprecated_member_use
+            onChanged: (_) => Navigator.pop(context, code),
+            title: Text(label),
+            activeColor: AppColors.accent,
+          ),
+      ],
+    ),
+  );
+}
+
 Future<void> _pickLanguage(
   BuildContext context, {
   required String title,
@@ -551,6 +582,28 @@ class SettingsSectionScreen extends ConsumerWidget {
           Future<void> Function(Preferences) savePrefs) =>
       [
         ListTile(
+          leading: const Icon(Icons.language),
+          title: const Text('Films and series in'),
+          subtitle: Text(
+            switch (prefs.titleLanguage) {
+              null => 'Your device\'s language: '
+                  '${contentLanguageLabel(deviceTitleLanguage())}',
+              allTitleLanguages => 'Every language, every version listed',
+              final code => '${contentLanguageLabel(code) ?? code}. Other '
+                  'versions are under "Other versions"',
+            },
+            style: _secondary,
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () async {
+            final picked = await _pickTitleLanguage(
+                context, prefs.titleLanguage ?? deviceTitleLanguage());
+            if (picked != null) {
+              await savePrefs(prefs.copyWith(titleLanguage: picked));
+            }
+          },
+        ),
+        ListTile(
           leading: const Icon(Icons.audiotrack_outlined),
           title: const Text('Preferred audio language'),
           subtitle: Text(_languageLabel(prefs.preferredAudioLang),
@@ -593,10 +646,10 @@ class SettingsSectionScreen extends ConsumerWidget {
       [
         ListTile(
           leading: const Icon(Icons.translate_outlined),
-          title: const Text('Channel languages'),
+          title: const Text('Languages to show'),
           subtitle: Text(
             prefs.contentLanguages == null
-                ? 'Showing every language'
+                ? 'All of them — untick any you never want to see'
                 : 'Showing ${prefs.contentLanguages!.length} '
                     '${prefs.contentLanguages!.length == 1 ? 'language' : 'languages'}',
             style: _secondary,

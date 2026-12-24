@@ -69,6 +69,25 @@ const _foldings = {
   'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ð': 'd', 'þ': 'th', 'ı': 'i',
 };
 
+/// [raw] in the form search compares: lowercase, no accents, no punctuation.
+///
+/// Unlike [normalizeTitle] this drops no words. Someone typing "the film" or
+/// "cut" is looking for those words.
+String foldTitle(String raw) {
+  final folded = StringBuffer();
+  for (final ch in raw.toLowerCase().split('')) {
+    folded.write(_foldings[ch] ?? ch);
+  }
+  return folded
+      .toString()
+      .replaceAll(RegExp("['’`]"), '')
+      // Letters of every script survive, so a Greek or Arabic title can be
+      // searched for as well.
+      .replaceAll(RegExp(r'[^\p{L}\p{N} ]', unicode: true), ' ')
+      .replaceAll(_whitespace, ' ')
+      .trim();
+}
+
 /// Reduces a title to a comparison key: lowercased, diacritic-folded,
 /// punctuation-free, with release-quality noise, language prefixes and a leading
 /// article removed.

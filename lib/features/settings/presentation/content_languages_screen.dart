@@ -40,7 +40,7 @@ class ContentLanguagesScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Channel languages'),
+        title: const Text('Languages to show'),
         actions: [
           if (prefs.contentLanguages != null)
             TextButton(

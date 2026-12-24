@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../../core/matching/channel_variant.dart';
+import '../../core/matching/title_language.dart';
 import '../../domain/models/models.dart';
 import 'app_database.dart';
 
@@ -106,6 +107,11 @@ extension MovieMapper on Movie {
         containerExt: Value(containerExt),
         addedAtMillisUtc: Value(utcMillisOrNull(addedAt)),
         cachedAtMillisUtc: utcMillis(cachedAt),
+        // Derived on the way in, like a channel's variant key: lists group on
+        // these in SQL. The category's language is filled in after the write
+        // (AppDatabase.tagTitleLanguages) for names that say nothing.
+        titleKey: Value(titleGroupKey(name, year: year)),
+        titleLang: Value(titleLanguageOf(name)),
       );
 }
 
@@ -140,6 +146,8 @@ extension SeriesMapper on Series {
         genre: Value(genre),
         cast: Value(cast),
         cachedAtMillisUtc: utcMillis(cachedAt),
+        titleKey: Value(titleGroupKey(name, year: year)),
+        titleLang: Value(titleLanguageOf(name)),
       );
 }
 
@@ -269,6 +277,7 @@ extension PreferencesRowMapper on PreferencesRow {
         groupChannelVariants: groupChannelVariants ?? true,
         audioDelayMs: audioDelayMs ?? 0,
         showPlaybackStats: showPlaybackStats ?? false,
+        titleLanguage: titleLanguage,
       );
 }
 

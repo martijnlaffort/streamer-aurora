@@ -15,6 +15,7 @@ class CategoryRailsView extends StatelessWidget {
     required this.categories,
     required this.railBuilder,
     this.header,
+    this.footer,
   });
 
   final List<Category> categories;
@@ -24,6 +25,9 @@ class CategoryRailsView extends StatelessWidget {
 
   /// Optional widget above the first rail.
   final Widget? header;
+
+  /// Optional widget below the last one.
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +51,7 @@ class CategoryRailsView extends StatelessWidget {
           itemCount: categories.length,
           itemBuilder: (context, i) => railBuilder(context, categories[i]),
         ),
+        if (footer != null) SliverToBoxAdapter(child: footer),
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
       ],
     );

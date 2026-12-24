@@ -12,13 +12,18 @@ if [ "$SHAPE" = tv ]; then
 fi
 adb shell settings put global window_animation_scale 0
 adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell svc power stayon true
+adb shell input keyevent KEYCODE_WAKEUP
 "$HERE/watch.sh" "$OUT" &
 WATCH=$!
-timeout 1500 flutter test integration_test/device_walk_test.dart -d emulator-5554 \
+timeout 900 flutter test integration_test/device_walk_test.dart -d emulator-5554 \
+  --reporter expanded \
   --dart-define=DAWN_SW_DECODE=true \
   --dart-define=DAWN_FORCE_TV="$([ "$SHAPE" = tv ] && echo true || echo false)"
 STATUS=$?
-kill "$WATCH" 2>/dev/null
+kill "$WATCH" 2>/dev/null; pkill -f "adb logcat" 2>/dev/null
+adb exec-out screencap -p > "$OUT/zz-last.png"
+adb logcat -d -t 400 | grep -E "flutter|AndroidRuntime|DEBUG|ActivityTaskManager" | tail -60
 # Small copies in the log, so the pictures can be read without the artifact.
 for f in "$OUT"/*.png; do
   [ -s "$f" ] || continue

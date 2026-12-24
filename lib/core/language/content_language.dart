@@ -110,6 +110,36 @@ const _tokenToBucket = <String, String>{
   'PK': 'PK', 'URDU': 'PK', 'PAKISTAN': 'PK',
 };
 
+/// The bucket code for a bare tag (`NL`, `ENG`), or null when it is not one.
+String? contentLanguageOfTag(String tag) =>
+    _tokenToBucket[tag.toUpperCase().replaceAll('-', '')];
+
+/// The bucket code for a flag emoji anywhere in [name], or null.
+String? contentLanguageOfFlag(String name) {
+  final country = _flagCountry(name);
+  return country == null ? null : _tokenToBucket[country];
+}
+
+/// "Dutch" for `NL`; null for a code that is not a known bucket.
+String? contentLanguageLabel(String? code) => _bucketLabels[code];
+
+/// Every known language, for a picker, by name.
+List<ContentLanguage> get knownContentLanguages => [
+      for (final e in _bucketLabels.entries) ContentLanguage(e.key, e.value),
+    ]..sort((a, b) => a.label.compareTo(b.label));
+
+/// The bucket a device set to [languageCode] (`nl`, `sv`) means, or English
+/// when there is none.
+String contentLanguageOfLocale(String languageCode) =>
+    const {
+      'sv': 'SE', 'nb': 'NO', 'nn': 'NO', 'no': 'NO', 'da': 'DK', 'el': 'GR',
+      'sq': 'AL', 'hr': 'EXYU', 'sr': 'EXYU', 'bs': 'EXYU', 'sl': 'EXYU',
+      'mk': 'EXYU', 'hi': 'IN', 'cs': 'CZ', 'ur': 'PK', 'ar': 'AR',
+    }[languageCode.toLowerCase()] ??
+    (_bucketLabels.containsKey(languageCode.toUpperCase())
+        ? languageCode.toUpperCase()
+        : 'EN');
+
 /// Segment separators panels put between the language prefix and the rest.
 /// A bare hyphen is deliberately excluded so genre words like "Sci-Fi" aren't
 /// split into a stray "FI" — only a *spaced* dash ("EN - Movies") counts.

@@ -11,27 +11,11 @@ import '../../../core/widgets/error_view.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../data/providers.dart';
 import '../../../core/matching/title_label.dart';
+import '../../../core/matching/title_language.dart';
 import '../../../domain/models/models.dart';
 import '../../player/player_request.dart';
 import '../../player/presentation/cast_controls.dart';
-
-/// Unified instant search over the cached catalog (PRD §8.6): debounced,
-/// no network round-trips — movies, series, and live channels.
-final searchResultsProvider = FutureProvider.family<
-    ({List<Movie> movies, List<Series> series, List<Channel> channels}),
-    String>((ref, query) async {
-  final account = await ref.watch(activeAccountProvider.future);
-  if (account == null || query.trim().length < 2) {
-    return (movies: <Movie>[], series: <Series>[], channels: <Channel>[]);
-  }
-  final catalog = ref.watch(catalogRepositoryProvider);
-  final q = query.trim();
-  return (
-    movies: await catalog.searchMovies(account, q),
-    series: await catalog.searchSeries(account, q),
-    channels: await catalog.searchChannels(account, q),
-  );
-});
+import '../search_results.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
@@ -55,7 +39,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _onChanged(String value) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 250), () {
-      if (mounted) setState(() => _query = value);
+      if (!mounted) return;
+      setState(() {
+        _query = value;
+        _expanded.clear();
+      });
     });
   }
 
@@ -64,7 +52,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _debounce?.cancel();
     _controller.text = q;
     _controller.selection = TextSelection.collapsed(offset: q.length);
-    setState(() => _query = q);
+    setState(() {
+      _query = q;
+      _expanded.clear();
+    });
   }
 
   /// Persist the current query as a recent search (on submit or result tap).
@@ -164,9 +155,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               },
             );
           }
-          if (data.movies.isEmpty &&
-              data.series.isEmpty &&
-              data.channels.isEmpty) {
+          if (data.isEmpty) {
             return Center(
               child: Padding(
                 padding: const EdgeInsets.all(32),
@@ -188,64 +177,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           }
           return ListView(
             children: [
-              if (data.channels.isNotEmpty) ...[
-                const _SectionHeader('Channels'),
-                for (final channel in data.channels)
-                  _ResultTile(
-                    title: channel.displayName,
-                    imageUrl: channel.logoUrl,
-                    contain: true,
-                    onTap: () => _playChannel(channel),
-                    // Cast straight from the result; hides itself where casting
-                    // is not offered, so non-cast rows show nothing extra.
-                    trailing: CastButton(
-                      streamRef: StreamRef(
-                        accountId: channel.accountId,
-                        type: StreamType.live,
-                        streamId: channel.id,
-                      ),
-                      title: channel.displayName,
-                      isLive: true,
-                    ),
-                  ),
-              ],
-              if (data.movies.isNotEmpty) ...[
-                const _SectionHeader('Movies'),
-                for (final movie in data.movies)
-                  _ResultTile(
-                    title: prettyTitle(movie.name, year: movie.year),
-                    imageUrl: movie.posterUrl,
-                    subtitle: [
-                      if (movie.year != null) '${movie.year}',
-                      if (movie.genre != null) movie.genre!,
-                    ].join(' · '),
-                    onTap: () {
-                      _record();
-                      context.push('/movie/${movie.id}');
-                    },
-                  ),
-              ],
-              if (data.series.isNotEmpty) ...[
-                const _SectionHeader('Series'),
-                for (final series in data.series)
-                  _ResultTile(
-                    title: prettyTitle(series.name, year: series.year),
-                    imageUrl: series.posterUrl,
-                    subtitle: [
-                      if (series.year != null) '${series.year}',
-                      if (series.genre != null) series.genre!,
-                    ].join(' · '),
-                    onTap: () {
-                      _record();
-                      context.push('/series/${series.id}');
-                    },
-                  ),
-              ],
-              // Films and series are searched over what has been cached, which
-              // is the categories that have been opened (plus the few seeded on
-              // setup) — a 150k-title line cannot be held in full. When a search
-              // turns up channels but no catalogue title, that gap is the likely
-              // reason, so say so rather than let it read as "not on your line".
+              // The kind with the best answer comes first: typing a film's name
+              // should not mean scrolling past every channel that mentions it.
+              for (final section in _sections(data)) ...section,
+              // Films and series are searched over what has been cached; a big
+              // line fills in over the first hours. When a search turns up
+              // channels but no title, that gap is the likely reason, so say so
+              // rather than let it read as "not on your line".
               if (data.movies.isEmpty && data.series.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
@@ -260,13 +198,117 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ),
     );
   }
+
+  /// How many of each kind show before "Show all".
+  static const _firstFew = 6;
+
+  /// Kinds the viewer has opened up for the current query.
+  final _expanded = <String>{};
+
+  /// The result sections, best answer first.
+  List<List<Widget>> _sections(SearchResults data) {
+    final sections = <(double, List<Widget>)>[
+      if (data.movies.isNotEmpty)
+        (
+          data.movies.first.score,
+          _section('Films', data.movies, (hit) {
+            final movie = hit.item;
+            return _ResultTile(
+              title: prettyTitle(movie.name, year: movie.year),
+              imageUrl: movie.posterUrl,
+              subtitle: _titleDetails(hit, movie.name, movie.year, movie.genre),
+              onTap: () {
+                _record();
+                context.push('/movie/${movie.id}');
+              },
+            );
+          }),
+        ),
+      if (data.series.isNotEmpty)
+        (
+          data.series.first.score,
+          _section('Series', data.series, (hit) {
+            final series = hit.item;
+            return _ResultTile(
+              title: prettyTitle(series.name, year: series.year),
+              imageUrl: series.posterUrl,
+              subtitle:
+                  _titleDetails(hit, series.name, series.year, series.genre),
+              onTap: () {
+                _record();
+                context.push('/series/${series.id}');
+              },
+            );
+          }),
+        ),
+      if (data.channels.isNotEmpty)
+        (
+          data.channels.first.score,
+          _section('Channels', data.channels, (hit) {
+            final channel = hit.item;
+            return _ResultTile(
+              title: channel.displayName,
+              imageUrl: channel.logoUrl,
+              contain: true,
+              onTap: () => _playChannel(channel),
+              // Cast straight from the result; hides itself where casting is
+              // not offered, so non-cast rows show nothing extra.
+              trailing: CastButton(
+                streamRef: StreamRef(
+                  accountId: channel.accountId,
+                  type: StreamType.live,
+                  streamId: channel.id,
+                ),
+                title: channel.displayName,
+                isLive: true,
+              ),
+            );
+          }),
+        ),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    return [for (final (_, widgets) in sections) widgets];
+  }
+
+  List<Widget> _section<T>(
+    String title,
+    List<SearchHit<T>> hits,
+    Widget Function(SearchHit<T>) tile,
+  ) {
+    final all = _expanded.contains(title) || hits.length <= _firstFew + 1;
+    return [
+      _SectionHeader(title),
+      for (final hit in all ? hits : hits.take(_firstFew)) tile(hit),
+      if (!all)
+        ListTile(
+          leading: SizedBox(
+              width: 40,
+              child: Icon(Icons.expand_more, color: AppColors.textSecondary)),
+          title: Text('Show all ${hits.length}'),
+          onTap: () => setState(() => _expanded.add(title)),
+        ),
+    ];
+  }
+
+  /// "2010 · Drama · 4K · German · 9 other versions".
+  String _titleDetails(
+      SearchHit<Object> hit, String name, int? year, String? genre) {
+    final others = hit.otherVersions;
+    return [
+      if (year != null) '$year',
+      if (genre != null && genre.isNotEmpty) genre,
+      ?titleQualityLabel(name),
+      ?titleLanguageLabel(hit.language),
+      if (others > 0) others == 1 ? '1 other version' : '$others other versions',
+    ].join(' · ');
+  }
 }
 
 /// Why a film or series a user knows they have might not show: catalogue search
-/// only covers what is cached, and a big line is cached a category at a time.
+/// only covers what is cached, and a big line is cached a category at a time
+/// (see CatalogRepository.fillInBackground).
 const _catalogueScopeHint =
-    'Films and series are searched over the categories you have opened. '
-    'Open a category once to include it here.';
+    'A new playlist is still being read in the background, which can take a '
+    'while. Opening a category adds it to search straight away.';
 
 /// Empty-box state (PRD §8.6): recent searches, tap to re-run, swipe/× to
 /// remove, or clear all. Falls back to a hint when there's no history.

@@ -193,6 +193,84 @@ void main() {
       expect(page.single.name, 'Beta Movie');
     });
 
+    group('one entry per film', () {
+      Movie film(String id, String name) => Movie(
+          id: id,
+          accountId: 'acc1',
+          categoryId: 'c-vod',
+          name: name,
+          cachedAt: now);
+      CatalogRepository inLanguage(String? language) => CatalogRepository(
+            db: db,
+            sourceFactory: (_) => source,
+            clock: () => now,
+            titleLanguage: () => language,
+          );
+
+      setUp(() {
+        source.vodStreams = [
+          film('1', 'DE - Sintel (2010)'),
+          film('2', 'EN - Sintel (2010)'),
+          film('3', 'EN - Sintel 4K (2010)'),
+          film('4', 'NL - Sintel (2010)'),
+          film('5', 'DE - Spring (2019)'),
+          film('6', 'TR - Spring (2019)'),
+          film('7', 'Tears of Steel (2012)'),
+        ];
+      });
+
+      test('in the viewer\'s language, and one stand-in when there is none',
+          () async {
+        final listed = await inLanguage('EN').movies(account());
+        expect(listed.map((m) => m.id), unorderedEquals(['2', '3', '5', '7']));
+      });
+
+      test('pages are full: grouping happens before paging', () async {
+        final repo = inLanguage('NL');
+        await repo.movies(account());
+        final ids = [
+          for (var offset = 0; offset < 3; offset++)
+            ...(await repo.movies(account(), limit: 1, offset: offset))
+                .map((m) => m.id),
+        ];
+        expect(ids.toSet(), hasLength(3));
+      });
+
+      test('no language: every version', () async {
+        expect(await inLanguage(null).movies(account()), hasLength(7));
+      });
+
+      test('the versions of a film, the viewer\'s language first', () async {
+        final repo = inLanguage('NL');
+        await repo.movies(account());
+        final versions = await repo.movieVersions(account(), '2');
+        expect(versions.first.item.id, '4');
+        expect(versions.map((v) => v.language), containsAll(['NL', 'EN', 'DE']));
+        expect(versions, hasLength(4));
+      });
+
+      test('opening a film does not split it off from its versions', () async {
+        final repo = inLanguage('EN');
+        await repo.movies(account());
+        await repo.movieDetail(account(), '2');
+        expect(await repo.movieVersions(account(), '2'), hasLength(4));
+      });
+
+      test('search finds a name without its punctuation, and literal signs',
+          () async {
+        source.vodStreams = [
+          film('1', 'EN - Spider-Man (2002)'),
+          film('2', 'EN - 100% Wolf (2020)'),
+          film('3', 'EN - 1000 Wolves (2021)'),
+        ];
+        final repo = inLanguage('EN');
+        await repo.movies(account());
+        expect((await repo.searchMovies(account(), 'spiderman')).single.item.id,
+            '1');
+        expect((await repo.searchMovies(account(), '100%')).single.item.id, '2');
+      });
+    });
+
     test('all cached timestamps are UTC millis (DoD)', () async {
       final repo = catalogRepo();
       await repo.movies(account());

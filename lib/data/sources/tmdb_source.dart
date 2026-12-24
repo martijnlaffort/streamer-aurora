@@ -154,6 +154,19 @@ class TmdbSource {
   Future<List<DiscoveryTitle>> topRatedSeries() async =>
       _map(await _results('/tv/top_rated', const {}), isTv: true);
 
+  // --- Search ----------------------------------------------------------------
+
+  /// Titles with [query] in them, for their vote counts: search asks this how
+  /// well known its own matches are. The words typed are all that is sent.
+  Future<List<DiscoveryTitle>> search(String query,
+          {required bool isTv}) async =>
+      _map(
+          await _results(isTv ? '/search/tv' : '/search/movie', {
+            'query': query,
+            'include_adult': 'false',
+          }),
+          isTv: isTv);
+
   /// Cheap credential check for the Settings screen.
   // --- Artwork ---------------------------------------------------------------
 

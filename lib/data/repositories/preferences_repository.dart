@@ -58,6 +58,7 @@ class PreferencesRepository {
         groupChannelVariants: Value(preferences.groupChannelVariants),
         audioDelayMs: Value(preferences.audioDelayMs),
         showPlaybackStats: Value(preferences.showPlaybackStats),
+        titleLanguage: Value(preferences.titleLanguage),
       ),
     );
   }

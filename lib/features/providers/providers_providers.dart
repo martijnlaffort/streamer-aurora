@@ -118,6 +118,7 @@ final providerHighlightsProvider = FutureProvider.autoDispose
   final account = await ref.watch(activeAccountProvider.future);
   if (shelf == null || account == null) return const ProviderHighlights();
   final catalog = ref.watch(catalogRepositoryProvider);
+  ref.watch(titleLanguageProvider);
   final movieIds = {for (final c in shelf.movieCategories) c.id};
   final seriesIds = {for (final c in shelf.seriesCategories) c.id};
 

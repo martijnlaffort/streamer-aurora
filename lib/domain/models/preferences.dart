@@ -43,6 +43,7 @@ class Preferences extends Equatable {
     this.groupChannelVariants = true,
     this.audioDelayMs = 0,
     this.showPlaybackStats = false,
+    this.titleLanguage,
   });
 
   const Preferences.defaults() : this();
@@ -102,6 +103,14 @@ class Preferences extends Equatable {
   /// app is slow" on a real set. Device-local, like [audioDelayMs].
   final bool showPlaybackStats;
 
+  /// The language films and series are listed in, as a ContentLanguage code
+  /// (`EN`, `NL`), or `ALL` to list every version a line carries. `null` means
+  /// not chosen yet: the device's own language is used.
+  ///
+  /// Synced between paired devices, unlike the settings above: a phone and a
+  /// television in one house are meant to list the same films.
+  final String? titleLanguage;
+
   /// Prefer this over constructing a whole [Preferences] when saving one
   /// setting: a full construction silently drops any field the caller forgot,
   /// which is how a language change would wipe the TMDB key.
@@ -121,6 +130,7 @@ class Preferences extends Equatable {
     bool? groupChannelVariants,
     int? audioDelayMs,
     bool? showPlaybackStats,
+    String? titleLanguage,
     bool clearTmdbApiKey = false,
     bool clearContentLanguages = false,
     bool clearDiscoveryRegion = false,
@@ -144,6 +154,7 @@ class Preferences extends Equatable {
           groupChannelVariants ?? this.groupChannelVariants,
       audioDelayMs: audioDelayMs ?? this.audioDelayMs,
       showPlaybackStats: showPlaybackStats ?? this.showPlaybackStats,
+      titleLanguage: titleLanguage ?? this.titleLanguage,
     );
   }
 
@@ -161,6 +172,7 @@ class Preferences extends Equatable {
         groupChannelVariants,
         audioDelayMs,
         showPlaybackStats,
+        titleLanguage,
       ];
 
   @override

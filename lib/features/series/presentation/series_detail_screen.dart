@@ -10,6 +10,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/duration_format.dart';
 import '../../../core/widgets/focus_highlight.dart';
 import '../../../core/widgets/my_list_button.dart';
+import '../../../core/widgets/versions_button.dart';
 import '../../../data/providers.dart';
 import '../../../core/matching/title_label.dart';
 import '../../../domain/models/models.dart';
@@ -269,6 +270,20 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                                 resume ? nextProgress!.positionSeconds : 0,
                           ),
                       ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: VersionsButton<Series>(
+                        versions: ref
+                                .watch(seriesVersionsProvider(series.id))
+                                .value ??
+                            const [],
+                        currentId: series.id,
+                        idOf: (s) => s.id,
+                        nameOf: (s) => s.name,
+                        onPicked: (id) =>
+                            context.pushReplacement('/series/$id'),
+                      ),
                     ),
                   ],
                 ),

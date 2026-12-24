@@ -4,6 +4,8 @@ import 'dart:developer' as developer;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 
+import '../../core/matching/title_language.dart';
+import '../../core/matching/title_match.dart' show foldTitle;
 import '../../domain/models/models.dart';
 import '../db/app_database.dart';
 import '../db/mappers.dart';
@@ -16,6 +18,10 @@ enum MovieOrder { nameAsc, addedDesc, ratingDesc }
 /// DB-side ordering for paged series reads.
 enum SeriesOrder { nameAsc, ratingDesc }
 
+/// One film or series as search and the "Other versions" list see it: the entry
+/// plus the language and grouping the catalogue worked out for it.
+typedef TitleVersion<T> = ({T item, String? language, String? titleKey});
+
 /// Local-first catalog access (PRD §5, §7, §9): reads are served from drift,
 /// the source is only hit when a slice was never fetched or its TTL expired —
 /// and TTL refreshes happen in the background while the stale cache is served
@@ -27,6 +33,7 @@ class CatalogRepository {
     DateTime Function()? clock,
     this.catalogTtl = const Duration(hours: 12),
     this._playback,
+    this._titleLanguage,
   }) : _clock = clock ?? (() => DateTime.now().toUtc());
 
   final AppDatabase _db;
@@ -36,6 +43,11 @@ class CatalogRepository {
 
   /// Holds background refreshes back while a video plays; see [_whenIdle].
   final PlaybackActivity? _playback;
+
+  /// The language films and series are listed in, or null to list every
+  /// version. A callback because it is a setting: read when a list is, so
+  /// changing it needs no new repository (which holds refreshes in flight).
+  final String? Function()? _titleLanguage;
 
   /// The most recent fire-and-forget TTL refresh, exposed so tests (and a
   /// future sync UI) can await determinism instead of racing it.
@@ -110,6 +122,8 @@ class CatalogRepository {
             final movies = await source.getVodStreams(categoryId: category.id);
             await _upsertChunked(
                 _db.moviesTable, [for (final m in movies) m.toCompanion()]);
+            await _db.tagTitleLanguages(CategoryType.vod,
+                accountId: account.id, categoryId: category.id);
             await _markSeen(movies.map((m) => m.id));
             await _touchCategoryMeta(account, kind, category.id);
           }
@@ -117,6 +131,7 @@ class CatalogRepository {
           final movies = await source.getVodStreams();
           await _upsertChunked(
               _db.moviesTable, [for (final m in movies) m.toCompanion()]);
+          await _db.tagTitleLanguages(CategoryType.vod, accountId: account.id);
           await _markSeen(movies.map((m) => m.id));
         }
         await _deleteUnseen(_db.moviesTable, _db.moviesTable.id, account.id);
@@ -130,6 +145,8 @@ class CatalogRepository {
             final series = await source.getSeries(categoryId: category.id);
             await _upsertChunked(
                 _db.seriesTable, [for (final s in series) s.toCompanion()]);
+            await _db.tagTitleLanguages(CategoryType.series,
+                accountId: account.id, categoryId: category.id);
             await _markSeen(series.map((s) => s.id));
             await _touchCategoryMeta(account, kind, category.id);
           }
@@ -137,6 +154,8 @@ class CatalogRepository {
           final series = await source.getSeries();
           await _upsertChunked(
               _db.seriesTable, [for (final s in series) s.toCompanion()]);
+          await _db
+              .tagTitleLanguages(CategoryType.series, accountId: account.id);
           await _markSeen(series.map((s) => s.id));
         }
         await _deleteUnseen(_db.seriesTable, _db.seriesTable.id, account.id);
@@ -265,6 +284,8 @@ class CatalogRepository {
         final movies = await source.getVodStreams(categoryId: categoryId);
         await _upsertChunked(
             _db.moviesTable, [for (final m in movies) m.toCompanion()]);
+        await _db.tagTitleLanguages(CategoryType.vod,
+            accountId: account.id, categoryId: categoryId);
         await _markSeen(movies.map((m) => m.id));
         if (!await refused(movies)) {
           await _deleteUnseenInCategory(
@@ -274,6 +295,8 @@ class CatalogRepository {
         final series = await source.getSeries(categoryId: categoryId);
         await _upsertChunked(
             _db.seriesTable, [for (final s in series) s.toCompanion()]);
+        await _db.tagTitleLanguages(CategoryType.series,
+            accountId: account.id, categoryId: categoryId);
         await _markSeen(series.map((s) => s.id));
         if (!await refused(series)) {
           await _deleteUnseenInCategory(
@@ -942,8 +965,108 @@ class CatalogRepository {
     } else if (categoryIds != null) {
       query.where((t) => t.categoryId.isIn(categoryIds));
     }
+    final oneVersion = _oneVersionSql(_db.moviesTable.actualTableName,
+        categoryId: categoryId, categoryIds: categoryIds);
+    if (oneVersion != null) {
+      query.where((t) => CustomExpression<bool>(oneVersion));
+    }
     if (limit != null) query.limit(limit, offset: offset);
     return (await query.get()).map((r) => r.toModel()).toList();
+  }
+
+  /// The SQL condition that keeps one entry per title: every version in the
+  /// viewer's language, or the single best other one when there is none. Null
+  /// when they want every version listed.
+  ///
+  /// In SQL rather than on the page that came back, because dropping rows
+  /// after paging returns short pages and the grid reads a short page as the
+  /// end. Compared within the scope of the list: a title hidden here because a
+  /// version exists somewhere the list does not reach would just be missing.
+  String? _oneVersionSql(String table,
+      {String? categoryId, Set<String>? categoryIds}) {
+    final primary = _titleLanguage?.call();
+    // Goes into the SQL as text, so nothing but a plain code may pass.
+    if (primary == null || !RegExp(r'^[A-Z]{2,5}$').hasMatch(primary)) {
+      return null;
+    }
+    // Mirrors titleLanguageRank.
+    String rank(String row) => "(CASE WHEN $row.title_lang = '$primary' THEN 4 "
+        "WHEN $row.title_lang = '$multiLanguage' THEN 3 "
+        'WHEN $row.title_lang IS NULL THEN 2 '
+        "WHEN $row.title_lang = 'EN' THEN 1 ELSE 0 END)";
+    String quoted(String id) => "'${id.replaceAll("'", "''")}'";
+    final scope = categoryId != null
+        ? ' AND other.category_id = $table.category_id'
+        : categoryIds != null
+            ? ' AND other.category_id IN (${categoryIds.map(quoted).join(', ')})'
+            : '';
+    return "($table.title_key IS NULL OR $table.title_lang = '$primary' "
+        'OR NOT EXISTS (SELECT 1 FROM $table AS other '
+        'WHERE other.account_id = $table.account_id '
+        'AND other.title_key = $table.title_key$scope '
+        'AND (${rank('other')} > ${rank(table)} '
+        'OR (${rank('other')} = ${rank(table)} '
+        'AND other.rowid < $table.rowid))))';
+  }
+
+  /// Every version of the film [movieId] on the line, best language first,
+  /// itself included. A single entry means there is nothing else to offer.
+  Future<List<TitleVersion<Movie>>> movieVersions(
+      Account account, String movieId) async {
+    final table = _db.moviesTable;
+    final row = await (table.select()
+          ..where((t) => t.accountId.equals(account.id) & t.id.equals(movieId)))
+        .getSingleOrNull();
+    final key = row?.titleKey;
+    if (row == null) return const [];
+    final rows = key == null
+        ? [row]
+        : await (table.select()
+              ..where((t) =>
+                  t.accountId.equals(account.id) & t.titleKey.equals(key)))
+            .get();
+    return _sortVersions([
+      for (final r in rows)
+        (item: r.toModel(), language: r.titleLang, titleKey: r.titleKey),
+    ], (m) => m.name);
+  }
+
+  /// As [movieVersions], for a series.
+  Future<List<TitleVersion<Series>>> seriesVersions(
+      Account account, String seriesId) async {
+    final table = _db.seriesTable;
+    final row = await (table.select()
+          ..where(
+              (t) => t.accountId.equals(account.id) & t.id.equals(seriesId)))
+        .getSingleOrNull();
+    final key = row?.titleKey;
+    if (row == null) return const [];
+    final rows = key == null
+        ? [row]
+        : await (table.select()
+              ..where((t) =>
+                  t.accountId.equals(account.id) & t.titleKey.equals(key)))
+            .get();
+    return _sortVersions([
+      for (final r in rows)
+        (item: r.toModel(), language: r.titleLang, titleKey: r.titleKey),
+    ], (s) => s.name);
+  }
+
+  List<TitleVersion<T>> _sortVersions<T>(
+      List<TitleVersion<T>> versions, String Function(T) nameOf) {
+    final primary = _titleLanguage?.call() ?? '';
+    int rank(TitleVersion<T> v) => titleLanguageRank(v.language, primary);
+    return versions
+      ..sort((a, b) {
+        final byRank = rank(b).compareTo(rank(a));
+        if (byRank != 0) return byRank;
+        final byLanguage = (titleLanguageLabel(a.language) ?? '')
+            .compareTo(titleLanguageLabel(b.language) ?? '');
+        return byLanguage != 0
+            ? byLanguage
+            : nameOf(a.item).compareTo(nameOf(b.item));
+      });
   }
 
   Future<List<Series>> series(
@@ -978,6 +1101,11 @@ class CatalogRepository {
     } else if (categoryIds != null) {
       query.where((t) => t.categoryId.isIn(categoryIds));
     }
+    final oneVersion = _oneVersionSql(_db.seriesTable.actualTableName,
+        categoryId: categoryId, categoryIds: categoryIds);
+    if (oneVersion != null) {
+      query.where((t) => CustomExpression<bool>(oneVersion));
+    }
     if (limit != null) query.limit(limit, offset: offset);
     return (await query.get()).map((r) => r.toModel()).toList();
   }
@@ -1000,6 +1128,11 @@ class CatalogRepository {
       ..limit(limit);
     if (categoryIds != null) {
       query.where((t) => t.categoryId.isIn(categoryIds));
+    }
+    final oneVersion = _oneVersionSql(_db.moviesTable.actualTableName,
+        categoryIds: categoryIds);
+    if (oneVersion != null) {
+      query.where((t) => CustomExpression<bool>(oneVersion));
     }
     return (await query.get()).map((r) => r.toModel()).toList();
   }
@@ -1308,7 +1441,7 @@ class CatalogRepository {
             ..where((t) =>
                 t.accountId.equals(account.id) &
                 t.type.equalsValue(CategoryType.vod) &
-                t.name.like(_likeTerm(keyword))))
+                t.name.like(_likeTerm(keyword), escapeChar: r'\')))
           .get();
       seasonCategories.addAll(rows.map((r) => r.id));
     }
@@ -1320,14 +1453,19 @@ class CatalogRepository {
     if (categoryIds != null) {
       query.where((t) => t.categoryId.isIn(categoryIds));
     }
+    final oneVersion = _oneVersionSql(_db.moviesTable.actualTableName,
+        categoryIds: categoryIds);
+    if (oneVersion != null) {
+      query.where((t) => CustomExpression<bool>(oneVersion));
+    }
     query.where((t) {
       Expression<bool>? any;
       void or(Expression<bool> e) => any = any == null ? e : any! | e;
       for (final k in genreKeywords) {
-        or(t.genre.like(_likeTerm(k)));
+        or(t.genre.like(_likeTerm(k), escapeChar: r'\'));
       }
       for (final k in titleKeywords) {
-        or(t.name.like(_likeTerm(k)));
+        or(t.name.like(_likeTerm(k), escapeChar: r'\'));
       }
       if (seasonCategories.isNotEmpty) {
         or(t.categoryId.isIn(seasonCategories));
@@ -1458,40 +1596,69 @@ class CatalogRepository {
     return '%$escaped%';
   }
 
-  Future<List<Movie>> searchMovies(Account account, String query,
-      {int limit = 30}) async {
-    final term = _likeTerm(query);
-    // Cast is searched too: "films with Tom Hanks" is a real way people look,
-    // and the column is already populated for anything with a detail fetch.
-    final rows = await (_db.moviesTable.select()
-          ..where((t) =>
-              t.accountId.equals(account.id) &
-              (t.name.like(term) | t.cast.like(term)))
-          ..orderBy([(t) => OrderingTerm.asc(t.name)])
-          ..limit(limit))
-        .get();
-    return rows.map((r) => r.toModel()).toList();
+  /// Films that contain [query] in the name or the cast, in no useful order:
+  /// ranking needs popularity and language, which live above this layer (see
+  /// `rankTitles`). Generous, because a cut made here is made blind.
+  Future<List<TitleVersion<Movie>>> searchMovies(Account account, String query,
+      {int limit = 600}) async {
+    final rows = await _searchTitles(
+        _db.moviesTable.actualTableName, account, query, limit);
+    return [
+      for (final row in rows)
+        (
+          item: _db.moviesTable.map(row.data).toModel(),
+          language: row.readNullable<String>('title_lang'),
+          titleKey: row.readNullable<String>('title_key'),
+        ),
+    ];
   }
 
-  Future<List<Series>> searchSeries(Account account, String query,
-      {int limit = 30}) async {
-    final term = _likeTerm(query);
-    final rows = await (_db.seriesTable.select()
-          ..where((t) =>
-              t.accountId.equals(account.id) &
-              (t.name.like(term) | t.cast.like(term)))
-          ..orderBy([(t) => OrderingTerm.asc(t.name)])
-          ..limit(limit))
-        .get();
-    return rows.map((r) => r.toModel()).toList();
+  /// As [searchMovies], for series.
+  Future<List<TitleVersion<Series>>> searchSeries(Account account, String query,
+      {int limit = 600}) async {
+    final rows = await _searchTitles(
+        _db.seriesTable.actualTableName, account, query, limit);
+    return [
+      for (final row in rows)
+        (
+          item: _db.seriesTable.map(row.data).toModel(),
+          language: row.readNullable<String>('title_lang'),
+          titleKey: row.readNullable<String>('title_key'),
+        ),
+    ];
   }
 
+  Future<List<QueryRow>> _searchTitles(
+      String table, Account account, String query, int limit) {
+    final term = _likeTerm(query.trim());
+    // The title key has no punctuation, so with the spaces out as well
+    // "spiderman" finds "Spider-Man" and "walle" finds "WALL·E".
+    final compact = foldTitle(query).replaceAll(' ', '');
+    // Name matches before cast matches, and short names before long ones: if
+    // there are more than [limit], what gets cut is the least likely answer.
+    return _db.customSelect(
+      'SELECT * FROM $table WHERE account_id = ?1 AND ('
+      "name LIKE ?2 ESCAPE '\\' OR \"cast\" LIKE ?2 ESCAPE '\\'"
+      "${compact.length < 3 ? '' : " OR REPLACE(title_key, ' ', '') LIKE ?4"}) "
+      "ORDER BY CASE WHEN name LIKE ?2 ESCAPE '\\' THEN 0 ELSE 1 END, "
+      'LENGTH(name) LIMIT ?3',
+      variables: [
+        Variable.withString(account.id),
+        Variable.withString(term),
+        Variable.withInt(limit),
+        if (compact.length >= 3) Variable.withString('%$compact%'),
+      ],
+    ).get();
+  }
+
+  /// Channels that contain [query], shortest names first; ranked by the caller.
   Future<List<Channel>> searchChannels(Account account, String query,
-      {int limit = 30}) async {
+      {int limit = 300}) async {
     final rows = await (_db.channelsTable.select()
           ..where((t) =>
-              t.accountId.equals(account.id) & t.name.like(_likeTerm(query)))
-          ..orderBy([(t) => OrderingTerm.asc(t.name)])
+              t.accountId.equals(account.id) &
+              t.name.like(_likeTerm(query.trim()), escapeChar: r'\'))
+          ..orderBy([(t) => OrderingTerm.asc(t.name.length)])
           ..limit(limit))
         .get();
     return rows.map((r) => r.toModel()).toList();
@@ -1560,7 +1727,18 @@ class CatalogRepository {
   Future<Movie> movieDetail(Account account, String movieId) async {
     try {
       final detail = await _sourceFactory(account).getVodInfo(movieId);
-      await _db.moviesTable.insertOnConflictUpdate(detail.toCompanion());
+      final known = await movieById(account, movieId) != null;
+      // The detail often knows a year the list did not. Taking a new title key
+      // from it would split this version off from the others, so the listed
+      // row keeps the key it was grouped by.
+      await _db.moviesTable.insertOnConflictUpdate(known
+          ? detail.toCompanion().copyWith(
+              titleKey: const Value.absent(), titleLang: const Value.absent())
+          : detail.toCompanion());
+      if (!known) {
+        await _db.tagTitleLanguages(CategoryType.vod,
+            accountId: account.id, categoryId: detail.categoryId);
+      }
       return detail;
     } on SourceException {
       final row = await (_db.moviesTable.select()
@@ -1583,8 +1761,14 @@ class CatalogRepository {
       {bool fallbackToCache = true}) async {
     try {
       final detail = await _sourceFactory(account).getSeriesInfo(seriesId);
+      // See [movieDetail].
+      final known = await seriesById(account, seriesId) != null;
       await _db.transaction(() async {
-        await _db.seriesTable.insertOnConflictUpdate(detail.series.toCompanion());
+        await _db.seriesTable.insertOnConflictUpdate(known
+            ? detail.series.toCompanion().copyWith(
+                titleKey: const Value.absent(),
+                titleLang: const Value.absent())
+            : detail.series.toCompanion());
         await (_db.episodesTable.delete()
               ..where((t) =>
                   t.accountId.equals(account.id) & t.seriesId.equals(seriesId)))
@@ -1592,6 +1776,10 @@ class CatalogRepository {
         await _db.batch((b) => b.insertAll(_db.episodesTable,
             detail.episodes.map((e) => e.toCompanion(accountId: account.id))));
       });
+      if (!known) {
+        await _db.tagTitleLanguages(CategoryType.series,
+            accountId: account.id, categoryId: detail.series.categoryId);
+      }
       return detail;
     } on SourceException {
       if (!fallbackToCache) rethrow;

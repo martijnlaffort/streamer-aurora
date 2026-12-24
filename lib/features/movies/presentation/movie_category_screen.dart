@@ -88,7 +88,11 @@ class _MovieCategoryScreenState extends ConsumerState<MovieCategoryScreen> {
       ),
       body: PagedPosterGrid<Movie>(
         // Sort changes re-page from the top.
-        reloadKey: (widget.categoryId, _sort),
+        reloadKey: (
+          widget.categoryId,
+          _sort,
+          ref.watch(titleLanguageProvider),
+        ),
         pageSize: moviesPageSize,
         fetchPage: _fetchPage,
         itemBuilder: (context, movie) {

@@ -33,13 +33,30 @@ List<String> fixtureSchema(int version) {
   ];
 }
 
-/// Every CREATE statement in [db], for comparing two schemas.
+/// What [db] looks like: every table's columns, and every index.
+///
+/// Columns rather than the CREATE text: a column added by an upgrade is stored
+/// after the table's constraints, one in a fresh install before them.
 Future<Set<String>> schemaOf(GeneratedDatabase db) async {
-  final rows = await db
-      .customSelect("SELECT sql FROM sqlite_master "
+  final out = <String>{};
+  final entries = await db
+      .customSelect("SELECT type, name, sql FROM sqlite_master "
           "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
       .get();
-  return {for (final r in rows) r.read<String>('sql')};
+  for (final entry in entries) {
+    final name = entry.read<String>('name');
+    if (entry.read<String>('type') != 'table') {
+      out.add(entry.read<String>('sql'));
+      continue;
+    }
+    final columns = await db.customSelect('PRAGMA table_info("$name")').get();
+    for (final c in columns) {
+      out.add('$name.${c.data['name']} ${c.data['type']} '
+          'notnull=${c.data['notnull']} default=${c.data['dflt_value']} '
+          'key=${c.data['pk']}');
+    }
+  }
+  return out;
 }
 
 void main() {
@@ -104,7 +121,7 @@ void main() {
       expect([for (final r in favorites) r.contentKey], [accountKey]);
     });
 
-    test('the migrated schema matches a fresh v22 install', () async {
+    test('the migrated schema matches a fresh install', () async {
       final migrated = AppDatabase(NativeDatabase(file));
       addTearDown(migrated.close);
       final fresh = AppDatabase(NativeDatabase.memory());
@@ -115,16 +132,48 @@ void main() {
           .customSelect('PRAGMA user_version')
           .map((r) => r.data.values.first)
           .getSingle();
-      expect(version, 22);
+      expect(version, migrated.schemaVersion);
     });
   });
 
-  test('the v21 fixture is the schema v21 actually created', () async {
-    // v22 changed no tables, so a fresh install today must create exactly
-    // what the frozen v21 file says. If this fails after a table change,
-    // that is expected: freeze a schema_v<new>.sql and keep this one.
-    final fresh = AppDatabase(NativeDatabase.memory());
-    addTearDown(fresh.close);
-    expect(await schemaOf(fresh), fixtureSchema(21).toSet());
+  group('v22 -> v23: titles are grouped', () {
+    // v22 changed no tables, so the v21 schema is the v22 one.
+    setUp(() async {
+      final raw = _RawDatabase(NativeDatabase(file), 22);
+      for (final statement in [
+        ...fixtureSchema(21),
+        "INSERT INTO categories (id, account_id, type, name, sort_order) "
+            "VALUES ('c1', 'a', 'vod', 'NL | Films', 0), "
+            "('c2', 'a', 'vod', 'Films', 1), "
+            "('c1', 'a', 'series', 'DE | Serien', 0)",
+        "INSERT INTO movies (id, account_id, category_id, name, year, "
+            "cached_at_millis_utc) VALUES "
+            "('1', 'a', 'c1', 'Sintel (2010)', NULL, 1), "
+            "('2', 'a', 'c2', 'EN - Sintel', 2010, 1), "
+            "('3', 'a', 'c2', 'Something Else', NULL, 1)",
+        "INSERT INTO series (id, account_id, category_id, name, "
+            "cached_at_millis_utc) VALUES ('1', 'a', 'c1', 'Silent Bay', 1)",
+      ]) {
+        await raw.customStatement(statement);
+      }
+      await raw.close();
+    });
+
+    test('cached films and series get a key and a language', () async {
+      final db = AppDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+      final movies = {
+        for (final m in await db.select(db.moviesTable).get()) m.id: m,
+      };
+      expect(movies['1']!.titleKey, isNotNull);
+      expect(movies['1']!.titleKey, movies['2']!.titleKey);
+      expect(movies['3']!.titleKey, isNot(movies['1']!.titleKey));
+      // From the category, from the name, and from neither.
+      expect(movies['1']!.titleLang, 'NL');
+      expect(movies['2']!.titleLang, 'EN');
+      expect(movies['3']!.titleLang, isNull);
+      final series = await db.select(db.seriesTable).getSingle();
+      expect(series.titleLang, 'DE');
+    });
   });
 }

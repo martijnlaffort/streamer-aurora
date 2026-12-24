@@ -321,7 +321,9 @@ Future<void> _walkTv(
   await press(['CAPTIONS'], settle: 2);
   await shot('12-captions-key');
   check(shows('Audio sync'), 'the subtitle key opens the panel');
-  await press(['BACK', 'BACK']);
+  // Once: it was opened over the picture alone, so that is what is behind it.
+  await press(['BACK']);
+  check(!shows('Audio sync'), 'and BACK goes back to the film');
 
   // Followed and controlled from the phone.
   await step('pause', () => phone.link.control(tv, 'pause'));

@@ -10,7 +10,7 @@ while IFS= read -r line; do
   echo "$(date +%T) ${line:0:400}"
   case "$line" in
     # The tool does not always exit by itself after a failed test on a device.
-    *"walk [E]"*) (sleep 8; pkill -f "flutter_tools.*test integration_test") & ;;
+    *"walk [E]"* | *DAWN_DONE*) (sleep 20; pkill -f "flutter_tools.*test integration_test") & ;;
     *DAWN_SHOT:*)
       file="$OUT/${line##*DAWN_SHOT:}.png"
       if [ "$WHERE" = android ]; then

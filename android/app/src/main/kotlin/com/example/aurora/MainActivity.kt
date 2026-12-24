@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -39,6 +41,17 @@ class MainActivity : FlutterActivity() {
         localMedia = LocalMediaBridge(this, flutterEngine.dartExecutor.binaryMessenger).also {
             // The playlist that launched the app, if one did.
             it.handleIntent(intent)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Android draws its own border around whatever has focus when a remote
+        // is used, and to Android the whole app is one view: some boxes put a
+        // frame around the entire screen. The app shows focus itself.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val app: View? = findViewById(FLUTTER_VIEW_ID)
+            app?.defaultFocusHighlightEnabled = false
         }
     }
 

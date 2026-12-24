@@ -81,7 +81,8 @@ final _desktopKeys = {
   'DPAD_LEFT': LogicalKeyboardKey.arrowLeft,
   'DPAD_RIGHT': LogicalKeyboardKey.arrowRight,
   'DPAD_CENTER': LogicalKeyboardKey.enter,
-  'CAPTIONS': LogicalKeyboardKey.closedCaptionToggle,
+  // Linux has no subtitle key; the menu key does the same.
+  'CAPTIONS': LogicalKeyboardKey.contextMenu,
 };
 
 /// Runs one step, and says which one it was when it does not come back.
@@ -177,8 +178,10 @@ void main() {
         return;
       }
       check(false, 'framework error: ${text.split('\n').first}');
+      for (final line in text.split('\n').skip(1).take(25)) {
+        _marker('MORE:$line');
+      }
     };
-    addTearDown(() => FlutterError.onError = previous);
 
     MediaKit.ensureInitialized();
     final container = ProviderContainer(overrides: [
@@ -198,9 +201,17 @@ void main() {
     final other = FakeDevice(_tv ? 'the-phone' : 'the-tv',
         clock: () => DateTime.now().toUtc());
     addTearDown(other.dispose);
-    await (_tv
-        ? _walkTv(tester, container, other)
-        : _walkPhone(tester, container, other));
+    try {
+      await (_tv
+          ? _walkTv(tester, container, other)
+          : _walkPhone(tester, container, other));
+    } on Object catch (e) {
+      check(false, 'the walk stopped: $e');
+      await shot('zz-stopped');
+    } finally {
+      // Before the test ends, or its own errors cannot be reported.
+      FlutterError.onError = previous;
+    }
 
     _marker('LOG:${_problems.length} problems');
     _marker('DONE');
@@ -291,8 +302,8 @@ Future<void> _walkTv(
   // The languages, with the remote only.
   await press(['DPAD_DOWN']);
   await shot('08-controls');
-  await press(['DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_CENTER'], settle: 0.8);
-  if (!shows('Audio sync')) await press(['DPAD_RIGHT', 'DPAD_CENTER']);
+  // Down again: the picture took so long that the controls may have gone.
+  await press(['DPAD_DOWN', 'DPAD_RIGHT', 'DPAD_CENTER'], settle: 0.8);
   await shot('09-languages');
   check(shows('Dutch') && shows('English') && shows('French'),
       'the languages have names');
@@ -304,7 +315,7 @@ Future<void> _walkTv(
   await shot('11-picture-subtitle');
 
   // The key many remotes have for it.
-  await press(['CAPTIONS']);
+  await press(['CAPTIONS'], settle: 2);
   await shot('12-captions-key');
   check(shows('Audio sync'), 'the subtitle key opens the panel');
   await press(['BACK', 'BACK']);

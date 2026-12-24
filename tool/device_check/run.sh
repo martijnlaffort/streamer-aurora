@@ -16,10 +16,20 @@ if [ "$WHERE" = android ]; then
     adb shell wm size 1920x1080
     adb shell wm density 320
   fi
-  adb shell settings put global hide_error_dialogs 1
   adb shell settings put secure immersive_mode_confirmations confirmed
   adb shell svc power stayon true
   adb shell input keyevent KEYCODE_WAKEUP
+  # A television never leaves "remote" mode; this image starts in touch mode,
+  # and Android swallows the first arrow that ends it.
+  [ "$SHAPE" = tv ] && adb shell input keyevent KEYCODE_DPAD_UP
+  # Booted is not ready: an app started while the system is still busy can wait
+  # behind its splash screen for ever.
+  for _ in $(seq 24); do
+    load="$(adb shell cat /proc/loadavg < /dev/null | cut -d. -f1)"
+    echo "Device load $load"
+    [ "${load:-9}" -lt 3 ] && break
+    sleep 10
+  done
   # Flutter finds a freshly started app through logcat, and right after boot
   # the app's line can be lost among everything else.
   adb logcat -G 16M; adb logcat -c
@@ -32,23 +42,27 @@ fi
 walk() {
   # Gives up on a run whose app never reports in, so it can be tried again.
   (
-    sleep 300
+    sleep "$([ "$WHERE" = android ] && echo 240 || echo 480)"
     [ -e "$OUT/01-first-run.png" ] && exit
     echo "The app did not report in; what the device says:"
     if [ "$WHERE" = android ]; then
       adb exec-out screencap -p > "$OUT/00-not-started.png"
-      grep -E "flutter|AndroidRuntime|DEBUG|libc|dawnplayer|VM service" /tmp/logcat.txt | tail -80
+      pid="$(adb shell pidof com.dawnplayer.player)"
+      grep -E "\( *${pid:-none}\)|ANR in|am_anr|Process .* has died|FATAL" /tmp/logcat.txt | tail -90
+      adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp"
     fi
     pkill -f "flutter_tools.*test integration_test"
   ) &
   local guard=$!
+  # Not its exit code: that is 0 for some ways of being stopped.
   timeout 1080 flutter test integration_test/device_walk_test.dart -d "$DEVICE" \
     --reporter expanded \
     --dart-define=DAWN_CHECK_SERVER="$SERVER" \
     --dart-define=DAWN_SW_DECODE=true \
     --dart-define=DAWN_FORCE_TV="$([ "$SHAPE" = tv ] && echo true || echo false)" \
-    2>&1 | "$HERE/watch.sh" "$WHERE" "$OUT"
-  STATUS=${PIPESTATUS[0]}
+    2>&1 | tee /tmp/walk.log | "$HERE/watch.sh" "$WHERE" "$OUT"
+  grep -q "DAWN_LOG:0 problems" /tmp/walk.log
+  STATUS=$?
   kill "$guard" 2> /dev/null
 }
 

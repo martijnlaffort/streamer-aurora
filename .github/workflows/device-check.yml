@@ -1,0 +1,98 @@
+name: Device check
+
+# Runs the app on an emulator, once as a phone and once as a television with a
+# remote, against the mock server and generated test media. Nothing is signed,
+# uploaded to a store or released.
+#
+# The television is a phone image at a television's size with DAWN_FORCE_TV, so
+# it checks the TV layout and the remote, not a TV's own firmware.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [improve/tv-sync-search]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: device-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+      - run: flutter pub get
+      # The generated database code must match its tables. Printed as a patch,
+      # so it can be applied where Flutter is not installed.
+      - name: Generated code is up to date
+        run: |
+          dart run build_runner build
+          git diff --no-color -- pubspec.lock lib | gzip -9 | base64 -w 3000 | sed 's/^/DAWN_PATCH:/'
+      - run: flutter analyze --fatal-infos
+        if: always()
+      - run: flutter test
+        if: always()
+
+  device:
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [phone, tv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+      - run: flutter pub get
+      - name: Build once, so the emulator is not waiting for Gradle
+        run: flutter build apk --debug --target-platform android-x64 --dart-define=DAWN_SW_DECODE=true
+      - name: Test media and mock server
+        run: |
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          tool/device_check/make_media.sh /tmp/media
+          (npx --yes http-server@14 /tmp/media -p 8083 -s > /tmp/media.log 2>&1 &)
+          (MOCK_LANGUAGES=1 MOCK_COUNT=240 MOCK_SCOUNT=30 MOCK_LCOUNT=12 \
+            MOCK_MEDIA_BASE=http://10.0.2.2:8083 PHP_CLI_SERVER_WORKERS=4 \
+            php -S 0.0.0.0:8082 tool/mock_xtream.php > /tmp/mock.log 2>&1 &)
+          sleep 5
+          curl -sf "http://127.0.0.1:8082/player_api.php?username=demo&password=demo" | head -c 200
+          curl -sfI http://127.0.0.1:8083/film.mkv | head -3
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Walk through the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: tool/device_check/run.sh ${{ matrix.shape }} /tmp/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.shape }}
+          path: /tmp/shots

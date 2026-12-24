@@ -54,6 +54,8 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  integration_test: # device check on an emulator, see integration_test/
+    sdk: flutter
   flutter_lints: ^6.0.0
   # Latest drift_dev/build_runner conflict with riverpod 3.x / flutter_test
   # meta pins on Flutter 3.44.8 — let pub solve within these ranges.

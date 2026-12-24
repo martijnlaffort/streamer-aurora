@@ -44,6 +44,15 @@ $MOVIE_CLIP_URLS = [
     'https://media.w3.org/2010/05/sintel/trailer.mp4',     // Sintel trailer, 52s
 ];
 
+// Local test media (tool/device_check/make_media.sh), for runs that must not
+// depend on anybody's public server: MOCK_MEDIA_BASE=http://10.0.2.2:8083.
+$MEDIA_BASE = rtrim((string) getenv('MOCK_MEDIA_BASE'), '/');
+if ($MEDIA_BASE !== '') {
+    foreach ($REAL_LIVE as $k => $_) { $REAL_LIVE[$k]['url'] = "$MEDIA_BASE/live/index.m3u8"; }
+    $MOVIE_CLIP_URLS = ["$MEDIA_BASE/film.mkv", "$MEDIA_BASE/film.mkv"];
+}
+$MOVIE_EXT = $MEDIA_BASE !== '' ? 'mkv' : 'mp4';
+
 // Category names. Ids: live 1..N, VOD 20..39, series 300..307 (types are stored
 // separately, so the ranges only need to be unique per type).
 $LIVE_CAT_NAMES = ['Sports', 'News', 'Entertainment', 'Movies', 'Kids', 'Music',
@@ -54,6 +63,22 @@ $VOD_CAT_NAMES = ['Action', 'Drama', 'Sci-Fi', 'Documentary', 'Comedy', 'Thrille
                   'Biography'];
 $SERIES_CAT_NAMES = ['Shows', 'Drama Series', 'Comedy Series', 'Crime Series',
                      'Sci-Fi Series', 'Kids Series', 'Docuseries', 'Reality'];
+
+// MOCK_LANGUAGES=1: the way many real lines look, with every title once per
+// language, tagged in both the category and the name. The titles are Blender's
+// open films and invented ones, never somebody else's.
+const LANGUAGE_TAGS = ['AL', 'AR', 'DE', 'DK', 'EN', 'ES', 'FR', 'IT', 'NL', 'TR'];
+const LANGUAGE_TITLES = [
+    ['Big Buck Bunny', 2008], ['Sintel', 2010], ['Tears of Steel', 2012],
+    ['Elephants Dream', 2006], ['Cosmos Laundromat', 2015], ['Spring', 2019],
+    ['Sprite Fright', 2021], ['Bunny', 2011], ['A Bunny in the Garden', 1998],
+    ['Bunnyville Nights', 2003], ['The Last Harbor', 2020], ['Harbor', 2016],
+];
+$LANGUAGE_LINE = getenv('MOCK_LANGUAGES') === '1';
+if ($LANGUAGE_LINE) {
+    $VOD_CAT_NAMES = array_map(static fn ($t) => "$t | Movies", LANGUAGE_TAGS);
+    $SERIES_CAT_NAMES = array_map(static fn ($t) => "$t | Series", LANGUAGE_TAGS);
+}
 
 $LIVE_CATEGORIES = [];
 foreach ($LIVE_CAT_NAMES as $k => $n) { $LIVE_CATEGORIES[1 + $k] = $n; }
@@ -157,6 +182,20 @@ const REAL_FILMS = [
 function mock_movie(int $i): array
 {
     $catCount = count($GLOBALS['VOD_CATEGORIES']);
+    $titleIndex = intdiv($i, count(LANGUAGE_TAGS));
+    if ($GLOBALS['LANGUAGE_LINE'] && $titleIndex < count(LANGUAGE_TITLES)) {
+        [$title, $year] = LANGUAGE_TITLES[$titleIndex];
+        $tag = LANGUAGE_TAGS[$i % count(LANGUAGE_TAGS)];
+        return [
+            'id'     => 1001 + $i,
+            'name'   => "$tag - $title ($year)",
+            'cat'    => (string) (20 + $i % $catCount),
+            'year'   => $year,
+            'rating' => number_format(8.5 - $titleIndex * 0.3, 1, '.', ''),
+            'added'  => time() - $i * 3600,
+            'url'    => $GLOBALS['MOVIE_CLIP_URLS'][0],
+        ];
+    }
     if ($i < count(REAL_FILMS)) {
         [$name, $year] = REAL_FILMS[$i];
         return [
@@ -207,6 +246,16 @@ const CANON_SAMPLE_SERIES = [
 function mock_series(int $i): array
 {
     $catCount = count($GLOBALS['SERIES_CATEGORIES']);
+    if ($GLOBALS['LANGUAGE_LINE']) {
+        $title = $GLOBALS['adjectives'][intdiv($i, count(LANGUAGE_TAGS)) % 12] . ' Bay';
+        return [
+            'id'     => 15 + $i,
+            'name'   => LANGUAGE_TAGS[$i % count(LANGUAGE_TAGS)] . " - $title",
+            'cat'    => (string) (300 + $i % $catCount),
+            'year'   => 2015 + intdiv($i, count(LANGUAGE_TAGS)),
+            'rating' => '7.5',
+        ];
+    }
     // Same rule as the films: real titles only when MOCK_CANON=1, which is
     // never true anywhere a reviewer or a screenshot can reach. A demo library
     // advertising Breaking Bad is the 5.2.3 problem, not a demonstration of it.
@@ -254,6 +303,10 @@ $EPISODES = [
     5002 => ['title' => 'S01E02 - The Meadow', 'season' => 1, 'num' => 2,
              'url' => 'https://media.w3.org/2010/05/sintel/trailer.mp4'],
 ];
+
+if ($MEDIA_BASE !== '') {
+    foreach ($EPISODES as $k => $_) { $EPISODES[$k]['url'] = "$MEDIA_BASE/film.mkv"; }
+}
 
 function json_out($data): void
 {
@@ -354,7 +407,7 @@ if ($path === '/player_api.php') {
                     'stream_icon' => "https://picsum.photos/seed/aurora$id/300/450",
                     'rating' => $m['rating'], 'year' => (string) $m['year'],
                     'added' => (string) $m['added'], 'category_id' => $m['cat'],
-                    'container_extension' => 'mp4',
+                    'container_extension' => $MOVIE_EXT,
                 ];
             }
             json_out($rows);
@@ -381,7 +434,7 @@ if ($path === '/player_api.php') {
                 'movie_data' => [
                     'stream_id' => $id, 'name' => $m['name'],
                     'added' => (string) $m['added'],
-                    'category_id' => $m['cat'], 'container_extension' => 'mp4',
+                    'category_id' => $m['cat'], 'container_extension' => $MOVIE_EXT,
                 ],
             ]);
 
@@ -413,7 +466,7 @@ if ($path === '/player_api.php') {
             foreach ($GLOBALS['EPISODES'] as $id => $e) {
                 $eps[] = [
                     'id' => (string) $id, 'episode_num' => $e['num'],
-                    'title' => $e['title'], 'container_extension' => 'mp4',
+                    'title' => $e['title'], 'container_extension' => $MOVIE_EXT,
                     'info' => ['plot' => 'Rabbit things happen.', 'duration_secs' => 10],
                     'added' => '1700000000', 'season' => $e['season'],
                 ];

@@ -22,6 +22,9 @@ if [ "$WHERE" = android ]; then
   # A television never leaves "remote" mode; this image starts in touch mode,
   # and Android swallows the first arrow that ends it.
   [ "$SHAPE" = tv ] && adb shell input keyevent KEYCODE_DPAD_UP
+  # The image's own launcher is often "not responding" for a while, and that
+  # message would take the remote's key presses.
+  adb shell settings put global hide_error_dialogs 1
   # Booted is not ready: an app started while the system is still busy can wait
   # behind its splash screen for ever.
   for _ in $(seq 24); do
@@ -30,6 +33,7 @@ if [ "$WHERE" = android ]; then
     [ "${load:-9}" -lt 3 ] && break
     sleep 10
   done
+  adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
   # Flutter finds a freshly started app through logcat, and right after boot
   # the app's line can be lost among everything else.
   adb logcat -G 16M; adb logcat -c

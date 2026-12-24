@@ -13,11 +13,15 @@ import '../../helpers/test_support.dart';
 
 class _FakeProgress implements ProgressSyncBackend {
   List<WatchProgress> remote = [];
+  final asked = <DateTime?>[];
   final pushed = <WatchProgress>[];
   @override
   Future<void> push(List<WatchProgress> e) async => pushed.addAll(e);
   @override
-  Future<List<WatchProgress>> pullSince(DateTime? since) async => remote;
+  Future<List<WatchProgress>> pullSince(DateTime? since) async {
+    asked.add(since);
+    return remote;
+  }
 }
 
 class _FakePrefs implements PreferencesSyncBackend {
@@ -129,6 +133,21 @@ void main() {
     expect(result.pulledProgress, 1);
     expect(result.pushedProgress, 1);
     expect(state.last, now); // watermark advanced
+  });
+
+  test('asks the server for more than what is strictly new', () async {
+    // The server filters on when an edit was made. One that arrives late, from
+    // a phone that was offline, is older than the last sync here.
+    state.last = DateTime.utc(2026, 2, 1, 11);
+    final sync = service();
+    await sync.reconcile();
+    now = now.add(const Duration(minutes: 1));
+    await sync.reconcile();
+    now = now.add(const Duration(hours: 1));
+    await sync.reconcile();
+    expect(progress.asked[0], isNull, reason: 'everything, once per launch');
+    expect(progress.asked[1], DateTime.utc(2026, 2, 1, 11, 50));
+    expect(progress.asked[2], isNull, reason: 'and once an hour');
   });
 
   test('progress for device files from a not-yet-updated device is ignored',

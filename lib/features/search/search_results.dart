@@ -60,7 +60,9 @@ class PopularityIndex {
 
   Popularity of(TitleKey title) {
     var result = const Popularity();
-    for (final (key, popularity) in _byName[title.normalized] ?? const []) {
+    final sameName =
+        _byName[title.normalized] ?? const <(TitleKey, Popularity)>[];
+    for (final (key, popularity) in sameName) {
       if (key.matches(title)) result = result.merge(popularity);
     }
     return result;

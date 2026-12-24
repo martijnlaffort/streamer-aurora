@@ -4,23 +4,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/error_view.dart';
+import '../../../data/link/link_providers.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sync/lan_pairing.dart';
-import '../../../data/sync/pairing_service.dart';
 import '../../../data/sync/sync_providers.dart';
 import '../../home/home_providers.dart';
 import 'pair_scan_screen.dart';
 
 /// The receiving side of pairing — normally the TV.
 ///
-/// Shows a short code and a QR, and waits for a phone on the same Wi-Fi to
-/// send its playlists (and sync settings, if it uses sync) straight to this
-/// device — no server in between and nothing typed on a remote. See
-/// [LanPairingHost].
+/// Shows a short code and a QR, and waits for a phone on the same Wi-Fi to send
+/// everything it has straight to this device: no server in between and nothing
+/// typed on a remote. From then on the two keep each other up to date. See
+/// [LanPairingHost] and LinkService.
 class PairDeviceScreen extends ConsumerStatefulWidget {
   const PairDeviceScreen({super.key});
 
@@ -38,10 +39,6 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
   Object? _error;
   bool _starting = false;
   String? _done;
-
-  /// Whether the phone's sync settings came along, which decides what the
-  /// success screen promises.
-  bool _syncOn = false;
 
   @override
   void initState() {
@@ -67,8 +64,15 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
       _done = null;
     });
     final host = LanPairingHost();
+    final link = ref.read(linkServiceProvider);
+    final television = isTelevisionOf(ref);
     try {
-      await host.start();
+      await host.start((
+        id: await link.deviceId(),
+        name: await thisDeviceName(television: television),
+        // Open before the phone is told where to call.
+        linkPort: await link.listen(),
+      ));
     } on Object catch (e) {
       await host.close();
       if (mounted) setState(() => (_error = e, _starting = false));
@@ -92,7 +96,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     });
     // Typed as void so the error handler may return nothing.
     host.received.then<void>(
-      (payload) => _received(host, payload),
+      (result) => _received(host, result),
       onError: (Object e) {
         if (!identical(_host, host)) return;
         _expiry?.cancel();
@@ -102,12 +106,12 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     );
   }
 
-  Future<void> _received(LanPairingHost host, PairingPayload payload) async {
+  Future<void> _received(LanPairingHost host, PairingResult result) async {
     if (!identical(_host, host)) return;
     _expiry?.cancel();
     await host.close();
     try {
-      await _apply(payload);
+      await _apply(result);
     } on Object catch (e) {
       if (mounted) {
         setState(() => _error = SourceException(
@@ -118,63 +122,48 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     }
   }
 
-  /// Writes the received configuration to this device.
-  Future<void> _apply(PairingPayload payload) async {
-    final accounts = ref.read(accountRepositoryProvider);
-    for (final account in payload.accounts) {
-      // saveAccount is an upsert keyed by the derived id, so pairing twice, or
-      // pairing a playlist that was already added by hand, changes nothing.
-      await accounts.saveAccount(account);
+  /// Makes this device the same as the phone, and remembers the phone.
+  Future<void> _apply(PairingResult result) async {
+    final (:payload, :phone) = result;
+    final merged =
+        await ref.read(sharedStateProvider).merge(payload.state, pairing: true);
+    // The phone's playlist is the one to show, also on a device that already
+    // had one.
+    final first = (payload.state['accounts'] as List?)?.firstOrNull;
+    if (first is Map && first['id'] is String) {
+      await ref
+          .read(accountRepositoryProvider)
+          .setActiveAccount(first['id'] as String);
     }
-    if (payload.accounts.isNotEmpty) {
-      await accounts.setActiveAccount(payload.accounts.first.id);
-    }
-    // The TMDB key fills in only where this device has none — a key someone
-    // already entered here is theirs to keep.
-    final tmdbKey = payload.tmdbApiKey?.trim() ?? '';
-    if (tmdbKey.isNotEmpty) {
-      final prefs = await ref.read(preferencesProvider.future);
-      if (prefs.tmdbApiKey == null || prefs.tmdbApiKey!.isEmpty) {
-        await ref
-            .read(preferencesRepositoryProvider)
-            .save(prefs.copyWith(tmdbApiKey: tmdbKey));
-        ref.invalidate(preferencesProvider);
-      }
-    }
+    await ref
+        .read(linkServiceProvider)
+        .addPeer(phone.copyWith(lastSyncAt: DateTime.now().toUtc()));
     final sync = payload.sync;
-    var pulled = false;
     if (sync != null && (sync.token?.isNotEmpty ?? false)) {
       await ref.read(syncConfigStoreProvider).save(sync);
       ref.invalidate(syncConfigProvider);
       ref.invalidate(syncServiceProvider);
-      // Pull watch history and favourites now. Pairing brings the account and
-      // the sync credentials, but Continue Watching and My List live on the
-      // sync backend, NOT in the pairing payload — without this they stay empty
-      // until the next launch, and the "watch history is on this device now"
-      // message below would simply be false. A backend that is unreachable, or
-      // a phone that has not pushed yet, just leaves them empty rather than
-      // failing the pairing.
-      try {
-        final result = await runSync(ref);
-        pulled = result?.ok ?? false;
-      } on Object {
-        // Non-fatal: the account and sync config are saved either way, and the
-        // next automatic sync (launch/resume/periodic) will pull the history.
-      }
     }
+    if (!mounted) return;
+    ref.invalidate(preferencesProvider);
     ref.invalidate(accountsProvider);
     ref.invalidate(activeAccountProvider);
-    // The rails are resolved from what was just pulled.
+    ref.invalidate(catalogOverridesProvider);
+    setState(() {
+      final n = payload.playlistCount;
+      _done = 'Paired with ${phone.name}. '
+          '${n == 1 ? '1 playlist' : '$n playlists'} added.';
+    });
+    // Fetches the films and series the phone's history is about, so Continue
+    // Watching has something to show. After the message: it can take a moment.
+    try {
+      await applySyncResult(ref, merged);
+    } on Object {
+      // Offline or a slow panel; the next sync tries again.
+    }
+    if (!mounted) return;
     ref.invalidate(homeDataProvider);
     ref.invalidate(myListProvider);
-    if (!mounted) return;
-    setState(() {
-      _syncOn = sync?.token?.isNotEmpty ?? false;
-      final n = payload.accounts.length;
-      _done = 'Paired. ${n == 1 ? '1 playlist' : '$n playlists'} added'
-          '${sync?.token?.isNotEmpty ?? false ? ', sync switched on' : ''}'
-          '${pulled ? '. Watch history and My List synced' : ''}.';
-    });
   }
 
   @override
@@ -199,10 +188,8 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
           Text(_done!, textAlign: TextAlign.center, style: AppTypography.title),
           const SizedBox(height: 8),
           Text(
-            _syncOn
-                ? 'Your watch history and My List will fill in automatically '
-                    'over the next moment, and stay in sync from now on.'
-                : 'Your playlists are on this device now.',
+            'Your watch history and My List will fill in over the next moment, '
+            'and stay the same on both from now on.',
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textSecondary),
           ),
@@ -222,7 +209,8 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
         Text('On your phone, open Dawn Player and go to',
             style: TextStyle(color: AppColors.textSecondary)),
         const SizedBox(height: 4),
-        Text('Settings → Set up a TV', style: AppTypography.title),
+        Text('Settings → Devices & sync → Set up a TV',
+            style: AppTypography.title),
         const SizedBox(height: 28),
         // The QR carries the code AND this device's address on the home
         // network, so a scan pairs in one step with nothing typed on either
@@ -239,6 +227,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
               code: host.code,
               host: host.address.address,
               port: host.port,
+              key: host.publicKey,
             ),
             size: 200,
             backgroundColor: Colors.white,

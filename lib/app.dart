@@ -15,14 +15,21 @@ import 'features/player/player_request.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
 import 'data/providers.dart';
+import 'data/link/link_providers.dart';
+import 'data/link/link_service.dart';
+import 'data/link/remote_playback.dart';
+import 'data/sources/playlist_source.dart' show SourceException;
 import 'data/sync/sync_providers.dart';
+import 'data/sync/sync_service.dart' show SyncResult;
 import 'domain/models/models.dart'
     show Account, AppThemeMode, Preferences, StreamRef, StreamType, contentKeyFor;
 import 'data/sync/sync_trigger.dart';
 import 'features/home/home_providers.dart';
 import 'features/live/live_providers.dart' show favoriteChannelsProvider;
 import 'l10n/app_localizations.dart';
-import 'features/movies/movies_providers.dart' show isFavoriteProvider;
+import 'features/movies/movies_providers.dart'
+    show isFavoriteProvider, progressProvider;
+import 'features/series/series_providers.dart' show seriesProgressProvider;
 
 class DawnPlayerApp extends ConsumerStatefulWidget {
   const DawnPlayerApp({super.key});
@@ -40,7 +47,7 @@ class DawnPlayerApp extends ConsumerStatefulWidget {
 ///  - **background**: push what changed this session before foreground is lost
 ///    (so stopping an episode and picking up another device Just Works);
 ///  - **on local change** (debounced): the responsive path — a saved position
-///    or a toggled favourite reaches the server within seconds;
+///    or a toggled favourite reaches the other devices within seconds;
 ///  - **periodic** while foregrounded: a safety net for long sessions and for
 ///    changes arriving from another device mid-session.
 class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
@@ -48,6 +55,15 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
   Timer? _debounce;
   Timer? _periodic;
   bool _syncing = false;
+
+  /// A change came in while a sync was running, which may have missed it.
+  bool _syncAgain = false;
+
+  /// When the oldest change that has not been synced was made.
+  DateTime? _changedSince;
+
+  late final LinkService _link = ref.read(linkServiceProvider);
+  StreamSubscription<SyncResult>? _linkChanges;
   StreamSubscription<String>? _reminderTaps;
 
   @override
@@ -57,7 +73,14 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(syncTriggerProvider).addListener(_onLocalChange);
       _sync();
-      _periodic = Timer.periodic(const Duration(minutes: 2), (_) => _sync());
+      _periodic = Timer.periodic(const Duration(minutes: 1), (_) => _sync());
+      // For the device that paired phones call: start answering again, show
+      // what they change, and play what they send.
+      _link.onPlay = _playFromPhone;
+      _linkChanges = _link.changes.listen(_onLinkChange);
+      unawaited(_link.resume().catchError((Object e) {
+        debugPrint('[dawn] cannot answer paired devices: $e');
+      }));
       unawaited(_startReminders());
       _openedFiles = ref
           .read(localMediaPlatformProvider)
@@ -133,44 +156,115 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
     _periodic?.cancel();
     _reminderTaps?.cancel();
     _openedFiles?.cancel();
+    _linkChanges?.cancel();
+    _link.onPlay = null;
     ref.read(syncTriggerProvider).removeListener(_onLocalChange);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  static const _quiet = Duration(seconds: 6);
+  static const _longestWait = Duration(seconds: 20);
+
   /// A local write happened. The player saves a position every few seconds, so
   /// collapse a burst into one push rather than syncing on every tick.
+  ///
+  /// But not for ever. The timer used to start over at every change, and the
+  /// player saves every five seconds, so during a film it never ran out: the
+  /// other device only heard about it from the periodic sync.
   void _onLocalChange() {
+    final now = DateTime.now();
+    final since = _changedSince ??= now;
+    final left = _longestWait - now.difference(since);
     _debounce?.cancel();
-    _debounce = Timer(const Duration(seconds: 8), _sync);
+    _debounce = Timer(
+        left < _quiet ? (left.isNegative ? Duration.zero : left) : _quiet,
+        _sync);
+  }
+
+  /// A paired phone sent something. Shown the same way as a sync of our own.
+  Future<void> _onLinkChange(SyncResult change) async {
+    try {
+      final result = await applySyncResult(ref, change);
+      if (mounted) _showChanges(result);
+    } on Object catch (e) {
+      debugPrint('[dawn] could not show a synced change: $e');
+    }
+  }
+
+  /// Plays what a paired phone sent, replacing whatever is playing.
+  Future<void> _playFromPhone(PlayerRequest request) async {
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      throw const SourceException('Open Dawn Player on the TV first.');
+    }
+    final accounts = ref.read(accountRepositoryProvider);
+    final wanted = request.startItem.streamRef.accountId;
+    if (await accounts.getAccount(wanted) == null) {
+      throw const SourceException(
+          'The TV does not have this playlist. Open Dawn Player on both for a '
+          'moment and try again.');
+    }
+    // The player builds its address from the active playlist.
+    if ((await accounts.getActiveAccount())?.id != wanted) {
+      await accounts.setActiveAccount(wanted);
+      ref.invalidate(accountsProvider);
+      ref.invalidate(activeAccountProvider);
+    }
+    final current = ref.read(remotePlaybackProvider).player;
+    if (current != null) {
+      current.remoteStop();
+      // Let it save its position and release the decoder: most TVs have one.
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    }
+    if (!mounted) return;
+    unawaited(ref.read(appRouterProvider).push('/player', extra: request));
   }
 
   Future<void> _sync() async {
-    if (_syncing) return; // never let two syncs overlap
+    if (_syncing) {
+      _syncAgain = true;
+      return; // never let two syncs overlap
+    }
     _syncing = true;
+    _debounce?.cancel();
+    _changedSince = null;
     try {
       final result = await runSync(ref);
       // Only rebuild the rails when the reconcile actually changed something.
       // Doing it every cycle is what made the screen visibly refresh itself
       // every couple of minutes; a sync that found nothing new must be
       // completely invisible.
-      if (result != null && result.ok && result.changedLocally && mounted) {
-        ref.invalidate(homeDataProvider);
-        ref.invalidate(myListProvider);
-        // A favourite added or removed on another device also changes the Live
-        // tab's Favourites row and every heart/My List icon, which read their
-        // own providers. Invalidating the family clears all its keys.
-        if (result.favoritesChanged) {
-          ref.invalidate(favoriteChannelsProvider);
-          ref.invalidate(isFavoriteProvider);
-        }
-        // Curation from another device changes which categories and channels
-        // exist at all, so every list that filters by it has to be rebuilt.
-        if (result.overridesChanged) ref.invalidate(catalogOverridesProvider);
+      if (result != null && result.changedLocally && mounted) {
+        _showChanges(result);
       }
+    } on Object catch (e) {
+      debugPrint('[dawn] sync failed: $e');
     } finally {
       _syncing = false;
+      if (_syncAgain && mounted) {
+        _syncAgain = false;
+        _onLocalChange();
+      }
     }
+  }
+
+  void _showChanges(SyncResult result) {
+    ref.invalidate(homeDataProvider);
+    ref.invalidate(myListProvider);
+    if (result.pulledProgress > 0) {
+      ref.invalidate(progressProvider);
+      ref.invalidate(seriesProgressProvider);
+    }
+    // A favourite added or removed on another device also changes the Live
+    // tab's Favourites row and every heart/My List icon, which read their
+    // own providers. Invalidating the family clears all its keys.
+    if (result.favoritesChanged) {
+      ref.invalidate(favoriteChannelsProvider);
+      ref.invalidate(isFavoriteProvider);
+    }
+    // Curation from another device changes which categories and channels
+    // exist at all, so every list that filters by it has to be rebuilt.
+    if (result.overridesChanged) ref.invalidate(catalogOverridesProvider);
   }
 
   @override

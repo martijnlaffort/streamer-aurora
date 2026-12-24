@@ -1093,6 +1093,28 @@ class $MoviesTableTable extends MoviesTable
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _titleKeyMeta = const VerificationMeta(
+    'titleKey',
+  );
+  @override
+  late final GeneratedColumn<String> titleKey = GeneratedColumn<String>(
+    'title_key',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _titleLangMeta = const VerificationMeta(
+    'titleLang',
+  );
+  @override
+  late final GeneratedColumn<String> titleLang = GeneratedColumn<String>(
+    'title_lang',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -1110,6 +1132,8 @@ class $MoviesTableTable extends MoviesTable
     containerExt,
     addedAtMillisUtc,
     cachedAtMillisUtc,
+    titleKey,
+    titleLang,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1235,6 +1259,18 @@ class $MoviesTableTable extends MoviesTable
     } else if (isInserting) {
       context.missing(_cachedAtMillisUtcMeta);
     }
+    if (data.containsKey('title_key')) {
+      context.handle(
+        _titleKeyMeta,
+        titleKey.isAcceptableOrUnknown(data['title_key']!, _titleKeyMeta),
+      );
+    }
+    if (data.containsKey('title_lang')) {
+      context.handle(
+        _titleLangMeta,
+        titleLang.isAcceptableOrUnknown(data['title_lang']!, _titleLangMeta),
+      );
+    }
     return context;
   }
 
@@ -1304,6 +1340,14 @@ class $MoviesTableTable extends MoviesTable
         DriftSqlType.int,
         data['${effectivePrefix}cached_at_millis_utc'],
       )!,
+      titleKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title_key'],
+      ),
+      titleLang: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title_lang'],
+      ),
     );
   }
 
@@ -1329,6 +1373,14 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
   final String? containerExt;
   final int? addedAtMillisUtc;
   final int cachedAtMillisUtc;
+
+  /// The same for every version of one film (see `titleGroupKey`), so a list
+  /// can show one entry per film in SQL, before paging.
+  final String? titleKey;
+
+  /// The version's language: a ContentLanguage code or `MULTI`, from the name
+  /// or else from its category. Null when neither says.
+  final String? titleLang;
   const MovieRow({
     required this.id,
     required this.accountId,
@@ -1345,6 +1397,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
     this.containerExt,
     this.addedAtMillisUtc,
     required this.cachedAtMillisUtc,
+    this.titleKey,
+    this.titleLang,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1384,6 +1438,12 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
       map['added_at_millis_utc'] = Variable<int>(addedAtMillisUtc);
     }
     map['cached_at_millis_utc'] = Variable<int>(cachedAtMillisUtc);
+    if (!nullToAbsent || titleKey != null) {
+      map['title_key'] = Variable<String>(titleKey);
+    }
+    if (!nullToAbsent || titleLang != null) {
+      map['title_lang'] = Variable<String>(titleLang);
+    }
     return map;
   }
 
@@ -1418,6 +1478,12 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
           ? const Value.absent()
           : Value(addedAtMillisUtc),
       cachedAtMillisUtc: Value(cachedAtMillisUtc),
+      titleKey: titleKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(titleKey),
+      titleLang: titleLang == null && nullToAbsent
+          ? const Value.absent()
+          : Value(titleLang),
     );
   }
 
@@ -1442,6 +1508,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
       containerExt: serializer.fromJson<String?>(json['containerExt']),
       addedAtMillisUtc: serializer.fromJson<int?>(json['addedAtMillisUtc']),
       cachedAtMillisUtc: serializer.fromJson<int>(json['cachedAtMillisUtc']),
+      titleKey: serializer.fromJson<String?>(json['titleKey']),
+      titleLang: serializer.fromJson<String?>(json['titleLang']),
     );
   }
   @override
@@ -1463,6 +1531,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
       'containerExt': serializer.toJson<String?>(containerExt),
       'addedAtMillisUtc': serializer.toJson<int?>(addedAtMillisUtc),
       'cachedAtMillisUtc': serializer.toJson<int>(cachedAtMillisUtc),
+      'titleKey': serializer.toJson<String?>(titleKey),
+      'titleLang': serializer.toJson<String?>(titleLang),
     };
   }
 
@@ -1482,6 +1552,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
     Value<String?> containerExt = const Value.absent(),
     Value<int?> addedAtMillisUtc = const Value.absent(),
     int? cachedAtMillisUtc,
+    Value<String?> titleKey = const Value.absent(),
+    Value<String?> titleLang = const Value.absent(),
   }) => MovieRow(
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
@@ -1502,6 +1574,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
         ? addedAtMillisUtc.value
         : this.addedAtMillisUtc,
     cachedAtMillisUtc: cachedAtMillisUtc ?? this.cachedAtMillisUtc,
+    titleKey: titleKey.present ? titleKey.value : this.titleKey,
+    titleLang: titleLang.present ? titleLang.value : this.titleLang,
   );
   MovieRow copyWithCompanion(MoviesTableCompanion data) {
     return MovieRow(
@@ -1532,6 +1606,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
       cachedAtMillisUtc: data.cachedAtMillisUtc.present
           ? data.cachedAtMillisUtc.value
           : this.cachedAtMillisUtc,
+      titleKey: data.titleKey.present ? data.titleKey.value : this.titleKey,
+      titleLang: data.titleLang.present ? data.titleLang.value : this.titleLang,
     );
   }
 
@@ -1552,7 +1628,9 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
           ..write('durationSeconds: $durationSeconds, ')
           ..write('containerExt: $containerExt, ')
           ..write('addedAtMillisUtc: $addedAtMillisUtc, ')
-          ..write('cachedAtMillisUtc: $cachedAtMillisUtc')
+          ..write('cachedAtMillisUtc: $cachedAtMillisUtc, ')
+          ..write('titleKey: $titleKey, ')
+          ..write('titleLang: $titleLang')
           ..write(')'))
         .toString();
   }
@@ -1574,6 +1652,8 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
     containerExt,
     addedAtMillisUtc,
     cachedAtMillisUtc,
+    titleKey,
+    titleLang,
   );
   @override
   bool operator ==(Object other) =>
@@ -1593,7 +1673,9 @@ class MovieRow extends DataClass implements Insertable<MovieRow> {
           other.durationSeconds == this.durationSeconds &&
           other.containerExt == this.containerExt &&
           other.addedAtMillisUtc == this.addedAtMillisUtc &&
-          other.cachedAtMillisUtc == this.cachedAtMillisUtc);
+          other.cachedAtMillisUtc == this.cachedAtMillisUtc &&
+          other.titleKey == this.titleKey &&
+          other.titleLang == this.titleLang);
 }
 
 class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
@@ -1612,6 +1694,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
   final Value<String?> containerExt;
   final Value<int?> addedAtMillisUtc;
   final Value<int> cachedAtMillisUtc;
+  final Value<String?> titleKey;
+  final Value<String?> titleLang;
   final Value<int> rowid;
   const MoviesTableCompanion({
     this.id = const Value.absent(),
@@ -1629,6 +1713,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
     this.containerExt = const Value.absent(),
     this.addedAtMillisUtc = const Value.absent(),
     this.cachedAtMillisUtc = const Value.absent(),
+    this.titleKey = const Value.absent(),
+    this.titleLang = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   MoviesTableCompanion.insert({
@@ -1647,6 +1733,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
     this.containerExt = const Value.absent(),
     this.addedAtMillisUtc = const Value.absent(),
     required int cachedAtMillisUtc,
+    this.titleKey = const Value.absent(),
+    this.titleLang = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        accountId = Value(accountId),
@@ -1669,6 +1757,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
     Expression<String>? containerExt,
     Expression<int>? addedAtMillisUtc,
     Expression<int>? cachedAtMillisUtc,
+    Expression<String>? titleKey,
+    Expression<String>? titleLang,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1687,6 +1777,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
       if (containerExt != null) 'container_ext': containerExt,
       if (addedAtMillisUtc != null) 'added_at_millis_utc': addedAtMillisUtc,
       if (cachedAtMillisUtc != null) 'cached_at_millis_utc': cachedAtMillisUtc,
+      if (titleKey != null) 'title_key': titleKey,
+      if (titleLang != null) 'title_lang': titleLang,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1707,6 +1799,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
     Value<String?>? containerExt,
     Value<int?>? addedAtMillisUtc,
     Value<int>? cachedAtMillisUtc,
+    Value<String?>? titleKey,
+    Value<String?>? titleLang,
     Value<int>? rowid,
   }) {
     return MoviesTableCompanion(
@@ -1725,6 +1819,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
       containerExt: containerExt ?? this.containerExt,
       addedAtMillisUtc: addedAtMillisUtc ?? this.addedAtMillisUtc,
       cachedAtMillisUtc: cachedAtMillisUtc ?? this.cachedAtMillisUtc,
+      titleKey: titleKey ?? this.titleKey,
+      titleLang: titleLang ?? this.titleLang,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1777,6 +1873,12 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
     if (cachedAtMillisUtc.present) {
       map['cached_at_millis_utc'] = Variable<int>(cachedAtMillisUtc.value);
     }
+    if (titleKey.present) {
+      map['title_key'] = Variable<String>(titleKey.value);
+    }
+    if (titleLang.present) {
+      map['title_lang'] = Variable<String>(titleLang.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1801,6 +1903,8 @@ class MoviesTableCompanion extends UpdateCompanion<MovieRow> {
           ..write('containerExt: $containerExt, ')
           ..write('addedAtMillisUtc: $addedAtMillisUtc, ')
           ..write('cachedAtMillisUtc: $cachedAtMillisUtc, ')
+          ..write('titleKey: $titleKey, ')
+          ..write('titleLang: $titleLang, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1931,6 +2035,28 @@ class $SeriesTableTable extends SeriesTable
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _titleKeyMeta = const VerificationMeta(
+    'titleKey',
+  );
+  @override
+  late final GeneratedColumn<String> titleKey = GeneratedColumn<String>(
+    'title_key',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _titleLangMeta = const VerificationMeta(
+    'titleLang',
+  );
+  @override
+  late final GeneratedColumn<String> titleLang = GeneratedColumn<String>(
+    'title_lang',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -1945,6 +2071,8 @@ class $SeriesTableTable extends SeriesTable
     genre,
     cast,
     cachedAtMillisUtc,
+    titleKey,
+    titleLang,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -2043,6 +2171,18 @@ class $SeriesTableTable extends SeriesTable
     } else if (isInserting) {
       context.missing(_cachedAtMillisUtcMeta);
     }
+    if (data.containsKey('title_key')) {
+      context.handle(
+        _titleKeyMeta,
+        titleKey.isAcceptableOrUnknown(data['title_key']!, _titleKeyMeta),
+      );
+    }
+    if (data.containsKey('title_lang')) {
+      context.handle(
+        _titleLangMeta,
+        titleLang.isAcceptableOrUnknown(data['title_lang']!, _titleLangMeta),
+      );
+    }
     return context;
   }
 
@@ -2100,6 +2240,14 @@ class $SeriesTableTable extends SeriesTable
         DriftSqlType.int,
         data['${effectivePrefix}cached_at_millis_utc'],
       )!,
+      titleKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title_key'],
+      ),
+      titleLang: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title_lang'],
+      ),
     );
   }
 
@@ -2122,6 +2270,10 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
   final String? genre;
   final String? cast;
   final int cachedAtMillisUtc;
+
+  /// See [MoviesTable.titleKey] and [MoviesTable.titleLang].
+  final String? titleKey;
+  final String? titleLang;
   const SeriesRow({
     required this.id,
     required this.accountId,
@@ -2135,6 +2287,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
     this.genre,
     this.cast,
     required this.cachedAtMillisUtc,
+    this.titleKey,
+    this.titleLang,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -2165,6 +2319,12 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
       map['cast'] = Variable<String>(cast);
     }
     map['cached_at_millis_utc'] = Variable<int>(cachedAtMillisUtc);
+    if (!nullToAbsent || titleKey != null) {
+      map['title_key'] = Variable<String>(titleKey);
+    }
+    if (!nullToAbsent || titleLang != null) {
+      map['title_lang'] = Variable<String>(titleLang);
+    }
     return map;
   }
 
@@ -2190,6 +2350,12 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
           : Value(genre),
       cast: cast == null && nullToAbsent ? const Value.absent() : Value(cast),
       cachedAtMillisUtc: Value(cachedAtMillisUtc),
+      titleKey: titleKey == null && nullToAbsent
+          ? const Value.absent()
+          : Value(titleKey),
+      titleLang: titleLang == null && nullToAbsent
+          ? const Value.absent()
+          : Value(titleLang),
     );
   }
 
@@ -2211,6 +2377,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
       genre: serializer.fromJson<String?>(json['genre']),
       cast: serializer.fromJson<String?>(json['cast']),
       cachedAtMillisUtc: serializer.fromJson<int>(json['cachedAtMillisUtc']),
+      titleKey: serializer.fromJson<String?>(json['titleKey']),
+      titleLang: serializer.fromJson<String?>(json['titleLang']),
     );
   }
   @override
@@ -2229,6 +2397,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
       'genre': serializer.toJson<String?>(genre),
       'cast': serializer.toJson<String?>(cast),
       'cachedAtMillisUtc': serializer.toJson<int>(cachedAtMillisUtc),
+      'titleKey': serializer.toJson<String?>(titleKey),
+      'titleLang': serializer.toJson<String?>(titleLang),
     };
   }
 
@@ -2245,6 +2415,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
     Value<String?> genre = const Value.absent(),
     Value<String?> cast = const Value.absent(),
     int? cachedAtMillisUtc,
+    Value<String?> titleKey = const Value.absent(),
+    Value<String?> titleLang = const Value.absent(),
   }) => SeriesRow(
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
@@ -2258,6 +2430,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
     genre: genre.present ? genre.value : this.genre,
     cast: cast.present ? cast.value : this.cast,
     cachedAtMillisUtc: cachedAtMillisUtc ?? this.cachedAtMillisUtc,
+    titleKey: titleKey.present ? titleKey.value : this.titleKey,
+    titleLang: titleLang.present ? titleLang.value : this.titleLang,
   );
   SeriesRow copyWithCompanion(SeriesTableCompanion data) {
     return SeriesRow(
@@ -2279,6 +2453,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
       cachedAtMillisUtc: data.cachedAtMillisUtc.present
           ? data.cachedAtMillisUtc.value
           : this.cachedAtMillisUtc,
+      titleKey: data.titleKey.present ? data.titleKey.value : this.titleKey,
+      titleLang: data.titleLang.present ? data.titleLang.value : this.titleLang,
     );
   }
 
@@ -2296,7 +2472,9 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
           ..write('plot: $plot, ')
           ..write('genre: $genre, ')
           ..write('cast: $cast, ')
-          ..write('cachedAtMillisUtc: $cachedAtMillisUtc')
+          ..write('cachedAtMillisUtc: $cachedAtMillisUtc, ')
+          ..write('titleKey: $titleKey, ')
+          ..write('titleLang: $titleLang')
           ..write(')'))
         .toString();
   }
@@ -2315,6 +2493,8 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
     genre,
     cast,
     cachedAtMillisUtc,
+    titleKey,
+    titleLang,
   );
   @override
   bool operator ==(Object other) =>
@@ -2331,7 +2511,9 @@ class SeriesRow extends DataClass implements Insertable<SeriesRow> {
           other.plot == this.plot &&
           other.genre == this.genre &&
           other.cast == this.cast &&
-          other.cachedAtMillisUtc == this.cachedAtMillisUtc);
+          other.cachedAtMillisUtc == this.cachedAtMillisUtc &&
+          other.titleKey == this.titleKey &&
+          other.titleLang == this.titleLang);
 }
 
 class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
@@ -2347,6 +2529,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
   final Value<String?> genre;
   final Value<String?> cast;
   final Value<int> cachedAtMillisUtc;
+  final Value<String?> titleKey;
+  final Value<String?> titleLang;
   final Value<int> rowid;
   const SeriesTableCompanion({
     this.id = const Value.absent(),
@@ -2361,6 +2545,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
     this.genre = const Value.absent(),
     this.cast = const Value.absent(),
     this.cachedAtMillisUtc = const Value.absent(),
+    this.titleKey = const Value.absent(),
+    this.titleLang = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   SeriesTableCompanion.insert({
@@ -2376,6 +2562,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
     this.genre = const Value.absent(),
     this.cast = const Value.absent(),
     required int cachedAtMillisUtc,
+    this.titleKey = const Value.absent(),
+    this.titleLang = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        accountId = Value(accountId),
@@ -2395,6 +2583,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
     Expression<String>? genre,
     Expression<String>? cast,
     Expression<int>? cachedAtMillisUtc,
+    Expression<String>? titleKey,
+    Expression<String>? titleLang,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -2410,6 +2600,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
       if (genre != null) 'genre': genre,
       if (cast != null) 'cast': cast,
       if (cachedAtMillisUtc != null) 'cached_at_millis_utc': cachedAtMillisUtc,
+      if (titleKey != null) 'title_key': titleKey,
+      if (titleLang != null) 'title_lang': titleLang,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -2427,6 +2619,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
     Value<String?>? genre,
     Value<String?>? cast,
     Value<int>? cachedAtMillisUtc,
+    Value<String?>? titleKey,
+    Value<String?>? titleLang,
     Value<int>? rowid,
   }) {
     return SeriesTableCompanion(
@@ -2442,6 +2636,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
       genre: genre ?? this.genre,
       cast: cast ?? this.cast,
       cachedAtMillisUtc: cachedAtMillisUtc ?? this.cachedAtMillisUtc,
+      titleKey: titleKey ?? this.titleKey,
+      titleLang: titleLang ?? this.titleLang,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -2485,6 +2681,12 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
     if (cachedAtMillisUtc.present) {
       map['cached_at_millis_utc'] = Variable<int>(cachedAtMillisUtc.value);
     }
+    if (titleKey.present) {
+      map['title_key'] = Variable<String>(titleKey.value);
+    }
+    if (titleLang.present) {
+      map['title_lang'] = Variable<String>(titleLang.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -2506,6 +2708,8 @@ class SeriesTableCompanion extends UpdateCompanion<SeriesRow> {
           ..write('genre: $genre, ')
           ..write('cast: $cast, ')
           ..write('cachedAtMillisUtc: $cachedAtMillisUtc, ')
+          ..write('titleKey: $titleKey, ')
+          ..write('titleLang: $titleLang, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -4768,6 +4972,17 @@ class $PreferencesTableTable extends PreferencesTable
       'CHECK ("show_playback_stats" IN (0, 1))',
     ),
   );
+  static const VerificationMeta _titleLanguageMeta = const VerificationMeta(
+    'titleLanguage',
+  );
+  @override
+  late final GeneratedColumn<String> titleLanguage = GeneratedColumn<String>(
+    'title_language',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _activeAccountIdMeta = const VerificationMeta(
     'activeAccountId',
   );
@@ -4794,6 +5009,7 @@ class $PreferencesTableTable extends PreferencesTable
     groupChannelVariants,
     audioDelayMs,
     showPlaybackStats,
+    titleLanguage,
     activeAccountId,
   ];
   @override
@@ -4913,6 +5129,15 @@ class $PreferencesTableTable extends PreferencesTable
         ),
       );
     }
+    if (data.containsKey('title_language')) {
+      context.handle(
+        _titleLanguageMeta,
+        titleLanguage.isAcceptableOrUnknown(
+          data['title_language']!,
+          _titleLanguageMeta,
+        ),
+      );
+    }
     if (data.containsKey('active_account_id')) {
       context.handle(
         _activeAccountIdMeta,
@@ -4983,6 +5208,10 @@ class $PreferencesTableTable extends PreferencesTable
         DriftSqlType.bool,
         data['${effectivePrefix}show_playback_stats'],
       ),
+      titleLanguage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title_language'],
+      ),
       activeAccountId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}active_account_id'],
@@ -5039,6 +5268,10 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
   /// The player's stats overlay, device-local (schema v21). Null → off.
   final bool? showPlaybackStats;
 
+  /// The language films and series are listed in: a ContentLanguage code, or
+  /// `ALL` for every version. Null follows the device's own language.
+  final String? titleLanguage;
+
   /// App state, not a user preference — which account the UI is showing.
   final String? activeAccountId;
   const PreferencesRow({
@@ -5055,6 +5288,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
     this.groupChannelVariants,
     this.audioDelayMs,
     this.showPlaybackStats,
+    this.titleLanguage,
     this.activeAccountId,
   });
   @override
@@ -5092,6 +5326,9 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
     }
     if (!nullToAbsent || showPlaybackStats != null) {
       map['show_playback_stats'] = Variable<bool>(showPlaybackStats);
+    }
+    if (!nullToAbsent || titleLanguage != null) {
+      map['title_language'] = Variable<String>(titleLanguage);
     }
     if (!nullToAbsent || activeAccountId != null) {
       map['active_account_id'] = Variable<String>(activeAccountId);
@@ -5134,6 +5371,9 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
       showPlaybackStats: showPlaybackStats == null && nullToAbsent
           ? const Value.absent()
           : Value(showPlaybackStats),
+      titleLanguage: titleLanguage == null && nullToAbsent
+          ? const Value.absent()
+          : Value(titleLanguage),
       activeAccountId: activeAccountId == null && nullToAbsent
           ? const Value.absent()
           : Value(activeAccountId),
@@ -5165,6 +5405,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
       ),
       audioDelayMs: serializer.fromJson<int?>(json['audioDelayMs']),
       showPlaybackStats: serializer.fromJson<bool?>(json['showPlaybackStats']),
+      titleLanguage: serializer.fromJson<String?>(json['titleLanguage']),
       activeAccountId: serializer.fromJson<String?>(json['activeAccountId']),
     );
   }
@@ -5187,6 +5428,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
       'groupChannelVariants': serializer.toJson<bool?>(groupChannelVariants),
       'audioDelayMs': serializer.toJson<int?>(audioDelayMs),
       'showPlaybackStats': serializer.toJson<bool?>(showPlaybackStats),
+      'titleLanguage': serializer.toJson<String?>(titleLanguage),
       'activeAccountId': serializer.toJson<String?>(activeAccountId),
     };
   }
@@ -5205,6 +5447,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
     Value<bool?> groupChannelVariants = const Value.absent(),
     Value<int?> audioDelayMs = const Value.absent(),
     Value<bool?> showPlaybackStats = const Value.absent(),
+    Value<String?> titleLanguage = const Value.absent(),
     Value<String?> activeAccountId = const Value.absent(),
   }) => PreferencesRow(
     id: id ?? this.id,
@@ -5232,6 +5475,9 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
     showPlaybackStats: showPlaybackStats.present
         ? showPlaybackStats.value
         : this.showPlaybackStats,
+    titleLanguage: titleLanguage.present
+        ? titleLanguage.value
+        : this.titleLanguage,
     activeAccountId: activeAccountId.present
         ? activeAccountId.value
         : this.activeAccountId,
@@ -5271,6 +5517,9 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
       showPlaybackStats: data.showPlaybackStats.present
           ? data.showPlaybackStats.value
           : this.showPlaybackStats,
+      titleLanguage: data.titleLanguage.present
+          ? data.titleLanguage.value
+          : this.titleLanguage,
       activeAccountId: data.activeAccountId.present
           ? data.activeAccountId.value
           : this.activeAccountId,
@@ -5293,6 +5542,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
           ..write('groupChannelVariants: $groupChannelVariants, ')
           ..write('audioDelayMs: $audioDelayMs, ')
           ..write('showPlaybackStats: $showPlaybackStats, ')
+          ..write('titleLanguage: $titleLanguage, ')
           ..write('activeAccountId: $activeAccountId')
           ..write(')'))
         .toString();
@@ -5313,6 +5563,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
     groupChannelVariants,
     audioDelayMs,
     showPlaybackStats,
+    titleLanguage,
     activeAccountId,
   );
   @override
@@ -5332,6 +5583,7 @@ class PreferencesRow extends DataClass implements Insertable<PreferencesRow> {
           other.groupChannelVariants == this.groupChannelVariants &&
           other.audioDelayMs == this.audioDelayMs &&
           other.showPlaybackStats == this.showPlaybackStats &&
+          other.titleLanguage == this.titleLanguage &&
           other.activeAccountId == this.activeAccountId);
 }
 
@@ -5349,6 +5601,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
   final Value<bool?> groupChannelVariants;
   final Value<int?> audioDelayMs;
   final Value<bool?> showPlaybackStats;
+  final Value<String?> titleLanguage;
   final Value<String?> activeAccountId;
   const PreferencesTableCompanion({
     this.id = const Value.absent(),
@@ -5364,6 +5617,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
     this.groupChannelVariants = const Value.absent(),
     this.audioDelayMs = const Value.absent(),
     this.showPlaybackStats = const Value.absent(),
+    this.titleLanguage = const Value.absent(),
     this.activeAccountId = const Value.absent(),
   });
   PreferencesTableCompanion.insert({
@@ -5380,6 +5634,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
     this.groupChannelVariants = const Value.absent(),
     this.audioDelayMs = const Value.absent(),
     this.showPlaybackStats = const Value.absent(),
+    this.titleLanguage = const Value.absent(),
     this.activeAccountId = const Value.absent(),
   });
   static Insertable<PreferencesRow> custom({
@@ -5396,6 +5651,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
     Expression<bool>? groupChannelVariants,
     Expression<int>? audioDelayMs,
     Expression<bool>? showPlaybackStats,
+    Expression<String>? titleLanguage,
     Expression<String>? activeAccountId,
   }) {
     return RawValuesInsertable({
@@ -5415,6 +5671,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
         'group_channel_variants': groupChannelVariants,
       if (audioDelayMs != null) 'audio_delay_ms': audioDelayMs,
       if (showPlaybackStats != null) 'show_playback_stats': showPlaybackStats,
+      if (titleLanguage != null) 'title_language': titleLanguage,
       if (activeAccountId != null) 'active_account_id': activeAccountId,
     });
   }
@@ -5433,6 +5690,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
     Value<bool?>? groupChannelVariants,
     Value<int?>? audioDelayMs,
     Value<bool?>? showPlaybackStats,
+    Value<String?>? titleLanguage,
     Value<String?>? activeAccountId,
   }) {
     return PreferencesTableCompanion(
@@ -5450,6 +5708,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
       groupChannelVariants: groupChannelVariants ?? this.groupChannelVariants,
       audioDelayMs: audioDelayMs ?? this.audioDelayMs,
       showPlaybackStats: showPlaybackStats ?? this.showPlaybackStats,
+      titleLanguage: titleLanguage ?? this.titleLanguage,
       activeAccountId: activeAccountId ?? this.activeAccountId,
     );
   }
@@ -5500,6 +5759,9 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
     if (showPlaybackStats.present) {
       map['show_playback_stats'] = Variable<bool>(showPlaybackStats.value);
     }
+    if (titleLanguage.present) {
+      map['title_language'] = Variable<String>(titleLanguage.value);
+    }
     if (activeAccountId.present) {
       map['active_account_id'] = Variable<String>(activeAccountId.value);
     }
@@ -5522,6 +5784,7 @@ class PreferencesTableCompanion extends UpdateCompanion<PreferencesRow> {
           ..write('groupChannelVariants: $groupChannelVariants, ')
           ..write('audioDelayMs: $audioDelayMs, ')
           ..write('showPlaybackStats: $showPlaybackStats, ')
+          ..write('titleLanguage: $titleLanguage, ')
           ..write('activeAccountId: $activeAccountId')
           ..write(')'))
         .toString();
@@ -10891,6 +11154,8 @@ typedef $$MoviesTableTableCreateCompanionBuilder =
       Value<String?> containerExt,
       Value<int?> addedAtMillisUtc,
       required int cachedAtMillisUtc,
+      Value<String?> titleKey,
+      Value<String?> titleLang,
       Value<int> rowid,
     });
 typedef $$MoviesTableTableUpdateCompanionBuilder =
@@ -10910,6 +11175,8 @@ typedef $$MoviesTableTableUpdateCompanionBuilder =
       Value<String?> containerExt,
       Value<int?> addedAtMillisUtc,
       Value<int> cachedAtMillisUtc,
+      Value<String?> titleKey,
+      Value<String?> titleLang,
       Value<int> rowid,
     });
 
@@ -10994,6 +11261,16 @@ class $$MoviesTableTableFilterComposer
 
   ColumnFilters<int> get cachedAtMillisUtc => $composableBuilder(
     column: $table.cachedAtMillisUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get titleKey => $composableBuilder(
+    column: $table.titleKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get titleLang => $composableBuilder(
+    column: $table.titleLang,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -11081,6 +11358,16 @@ class $$MoviesTableTableOrderingComposer
     column: $table.cachedAtMillisUtc,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get titleKey => $composableBuilder(
+    column: $table.titleKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get titleLang => $composableBuilder(
+    column: $table.titleLang,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$MoviesTableTableAnnotationComposer
@@ -11148,6 +11435,12 @@ class $$MoviesTableTableAnnotationComposer
     column: $table.cachedAtMillisUtc,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get titleKey =>
+      $composableBuilder(column: $table.titleKey, builder: (column) => column);
+
+  GeneratedColumn<String> get titleLang =>
+      $composableBuilder(column: $table.titleLang, builder: (column) => column);
 }
 
 class $$MoviesTableTableTableManager
@@ -11196,6 +11489,8 @@ class $$MoviesTableTableTableManager
                 Value<String?> containerExt = const Value.absent(),
                 Value<int?> addedAtMillisUtc = const Value.absent(),
                 Value<int> cachedAtMillisUtc = const Value.absent(),
+                Value<String?> titleKey = const Value.absent(),
+                Value<String?> titleLang = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => MoviesTableCompanion(
                 id: id,
@@ -11213,6 +11508,8 @@ class $$MoviesTableTableTableManager
                 containerExt: containerExt,
                 addedAtMillisUtc: addedAtMillisUtc,
                 cachedAtMillisUtc: cachedAtMillisUtc,
+                titleKey: titleKey,
+                titleLang: titleLang,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -11232,6 +11529,8 @@ class $$MoviesTableTableTableManager
                 Value<String?> containerExt = const Value.absent(),
                 Value<int?> addedAtMillisUtc = const Value.absent(),
                 required int cachedAtMillisUtc,
+                Value<String?> titleKey = const Value.absent(),
+                Value<String?> titleLang = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => MoviesTableCompanion.insert(
                 id: id,
@@ -11249,6 +11548,8 @@ class $$MoviesTableTableTableManager
                 containerExt: containerExt,
                 addedAtMillisUtc: addedAtMillisUtc,
                 cachedAtMillisUtc: cachedAtMillisUtc,
+                titleKey: titleKey,
+                titleLang: titleLang,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -11287,6 +11588,8 @@ typedef $$SeriesTableTableCreateCompanionBuilder =
       Value<String?> genre,
       Value<String?> cast,
       required int cachedAtMillisUtc,
+      Value<String?> titleKey,
+      Value<String?> titleLang,
       Value<int> rowid,
     });
 typedef $$SeriesTableTableUpdateCompanionBuilder =
@@ -11303,6 +11606,8 @@ typedef $$SeriesTableTableUpdateCompanionBuilder =
       Value<String?> genre,
       Value<String?> cast,
       Value<int> cachedAtMillisUtc,
+      Value<String?> titleKey,
+      Value<String?> titleLang,
       Value<int> rowid,
     });
 
@@ -11372,6 +11677,16 @@ class $$SeriesTableTableFilterComposer
 
   ColumnFilters<int> get cachedAtMillisUtc => $composableBuilder(
     column: $table.cachedAtMillisUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get titleKey => $composableBuilder(
+    column: $table.titleKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get titleLang => $composableBuilder(
+    column: $table.titleLang,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -11444,6 +11759,16 @@ class $$SeriesTableTableOrderingComposer
     column: $table.cachedAtMillisUtc,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get titleKey => $composableBuilder(
+    column: $table.titleKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get titleLang => $composableBuilder(
+    column: $table.titleLang,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$SeriesTableTableAnnotationComposer
@@ -11496,6 +11821,12 @@ class $$SeriesTableTableAnnotationComposer
     column: $table.cachedAtMillisUtc,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get titleKey =>
+      $composableBuilder(column: $table.titleKey, builder: (column) => column);
+
+  GeneratedColumn<String> get titleLang =>
+      $composableBuilder(column: $table.titleLang, builder: (column) => column);
 }
 
 class $$SeriesTableTableTableManager
@@ -11541,6 +11872,8 @@ class $$SeriesTableTableTableManager
                 Value<String?> genre = const Value.absent(),
                 Value<String?> cast = const Value.absent(),
                 Value<int> cachedAtMillisUtc = const Value.absent(),
+                Value<String?> titleKey = const Value.absent(),
+                Value<String?> titleLang = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => SeriesTableCompanion(
                 id: id,
@@ -11555,6 +11888,8 @@ class $$SeriesTableTableTableManager
                 genre: genre,
                 cast: cast,
                 cachedAtMillisUtc: cachedAtMillisUtc,
+                titleKey: titleKey,
+                titleLang: titleLang,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -11571,6 +11906,8 @@ class $$SeriesTableTableTableManager
                 Value<String?> genre = const Value.absent(),
                 Value<String?> cast = const Value.absent(),
                 required int cachedAtMillisUtc,
+                Value<String?> titleKey = const Value.absent(),
+                Value<String?> titleLang = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => SeriesTableCompanion.insert(
                 id: id,
@@ -11585,6 +11922,8 @@ class $$SeriesTableTableTableManager
                 genre: genre,
                 cast: cast,
                 cachedAtMillisUtc: cachedAtMillisUtc,
+                titleKey: titleKey,
+                titleLang: titleLang,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -12613,6 +12952,7 @@ typedef $$PreferencesTableTableCreateCompanionBuilder =
       Value<bool?> groupChannelVariants,
       Value<int?> audioDelayMs,
       Value<bool?> showPlaybackStats,
+      Value<String?> titleLanguage,
       Value<String?> activeAccountId,
     });
 typedef $$PreferencesTableTableUpdateCompanionBuilder =
@@ -12630,6 +12970,7 @@ typedef $$PreferencesTableTableUpdateCompanionBuilder =
       Value<bool?> groupChannelVariants,
       Value<int?> audioDelayMs,
       Value<bool?> showPlaybackStats,
+      Value<String?> titleLanguage,
       Value<String?> activeAccountId,
     });
 
@@ -12704,6 +13045,11 @@ class $$PreferencesTableTableFilterComposer
 
   ColumnFilters<bool> get showPlaybackStats => $composableBuilder(
     column: $table.showPlaybackStats,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get titleLanguage => $composableBuilder(
+    column: $table.titleLanguage,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -12787,6 +13133,11 @@ class $$PreferencesTableTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get titleLanguage => $composableBuilder(
+    column: $table.titleLanguage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get activeAccountId => $composableBuilder(
     column: $table.activeAccountId,
     builder: (column) => ColumnOrderings(column),
@@ -12861,6 +13212,11 @@ class $$PreferencesTableTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get titleLanguage => $composableBuilder(
+    column: $table.titleLanguage,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get activeAccountId => $composableBuilder(
     column: $table.activeAccountId,
     builder: (column) => column,
@@ -12917,6 +13273,7 @@ class $$PreferencesTableTableTableManager
                 Value<bool?> groupChannelVariants = const Value.absent(),
                 Value<int?> audioDelayMs = const Value.absent(),
                 Value<bool?> showPlaybackStats = const Value.absent(),
+                Value<String?> titleLanguage = const Value.absent(),
                 Value<String?> activeAccountId = const Value.absent(),
               }) => PreferencesTableCompanion(
                 id: id,
@@ -12932,6 +13289,7 @@ class $$PreferencesTableTableTableManager
                 groupChannelVariants: groupChannelVariants,
                 audioDelayMs: audioDelayMs,
                 showPlaybackStats: showPlaybackStats,
+                titleLanguage: titleLanguage,
                 activeAccountId: activeAccountId,
               ),
           createCompanionCallback:
@@ -12949,6 +13307,7 @@ class $$PreferencesTableTableTableManager
                 Value<bool?> groupChannelVariants = const Value.absent(),
                 Value<int?> audioDelayMs = const Value.absent(),
                 Value<bool?> showPlaybackStats = const Value.absent(),
+                Value<String?> titleLanguage = const Value.absent(),
                 Value<String?> activeAccountId = const Value.absent(),
               }) => PreferencesTableCompanion.insert(
                 id: id,
@@ -12964,6 +13323,7 @@ class $$PreferencesTableTableTableManager
                 groupChannelVariants: groupChannelVariants,
                 audioDelayMs: audioDelayMs,
                 showPlaybackStats: showPlaybackStats,
+                titleLanguage: titleLanguage,
                 activeAccountId: activeAccountId,
               ),
           withReferenceMapper: (p0) => p0

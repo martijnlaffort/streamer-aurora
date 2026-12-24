@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
@@ -12,7 +13,10 @@ import '../../../core/utils/duration_format.dart';
 import '../../../data/cast/cast_service.dart';
 import '../../../data/cast/cast_url.dart';
 import '../../../data/providers.dart';
-import '../../../domain/models/models.dart' show StreamRef;
+import '../../../data/link/link_providers.dart';
+import '../../../data/link/link_service.dart';
+import '../../../domain/models/models.dart' show StreamRef, contentKeyFor;
+import '../player_request.dart';
 import 'cast_picker.dart';
 
 /// Casting beyond the player: a "cast this" button for the detail screens, a
@@ -38,7 +42,11 @@ const _forceCastFlag =
 final castOfferedProvider = FutureProvider<bool>((ref) async {
   if (!kReleaseMode && _forceCastFlag) return true;
   if (await ref.watch(isTelevisionProvider.future)) return false;
-  return ref.watch(castAvailableProvider.future);
+  // Always on a phone: even without a Chromecast on the network, this is where
+  // someone looks to get a film onto their TV, and the picker says how.
+  if (Platform.isAndroid || Platform.isIOS) return true;
+  final peers = await ref.watch(linkPeersProvider.future);
+  return peers.any((p) => p.canCall);
 });
 
 /// The title/subtitle of whatever is currently being cast.
@@ -61,14 +69,12 @@ final castNowPlayingProvider =
     NotifierProvider<CastNowPlaying, ({String title, String? subtitle})?>(
         CastNowPlaying.new);
 
-/// How casting is shown on this device: AirPlay's own symbol and name on an
-/// iPhone, where people look for that, the Cast symbol elsewhere.
-IconData get castIcon => Platform.isIOS ? Icons.airplay : Icons.cast;
+/// How casting is shown: the Cast symbol, on an iPhone as well. It is what the
+/// streaming apps there use, and it covers more than AirPlay here too.
+const castIcon = Icons.cast;
+const castConnectedIcon = Icons.cast_connected;
 
-IconData get castConnectedIcon =>
-    Platform.isIOS ? Icons.airplay : Icons.cast_connected;
-
-String get castActionLabel => Platform.isIOS ? 'AirPlay' : 'Cast to a TV';
+String get castActionLabel => 'Play on a TV';
 
 /// Hands [streamRef] to a Chromecast from anywhere in the app.
 ///
@@ -78,6 +84,9 @@ String get castActionLabel => Platform.isIOS ? 'AirPlay' : 'Cast to a TV';
 /// when none is connected yet (otherwise the stream just replaces what the TV is
 /// already playing); and the remote sheet opens on success. Returns true when
 /// the receiver was handed the stream.
+///
+/// [request] is what a paired television gets instead of the single stream:
+/// the whole series, say, so it can go on to the next episode by itself.
 Future<bool> beginCast(
   BuildContext context,
   WidgetRef ref, {
@@ -86,6 +95,7 @@ Future<bool> beginCast(
   String? subtitle,
   bool isLive = false,
   int positionSeconds = 0,
+  PlayerRequest Function()? request,
 }) async {
   final account = await ref.read(activeAccountProvider.future);
   if (!context.mounted || account == null) return false;
@@ -102,31 +112,65 @@ Future<bool> beginCast(
 
   final service = ref.read(castServiceProvider);
   // "Can this be cast?" is entirely a question about the container — decided in
-  // one place, the same one the player uses. What neither kind of device can
-  // play is refused before anyone is asked to pick one.
+  // one place, the same one the player uses. A paired television plays them all.
   final target = castTargetFor(streamRef, url);
-  if (!target.canCast) {
-    _toast(context, target.refusal!);
-    return false;
-  }
+  final airTarget = castTargetFor(streamRef, url, airPlay: true);
 
   // Already playing on a TV: the new stream goes to the same one.
   final status = ref.read(castStatusProvider).value;
   final CastPick pick;
-  if (status != null && status.isCasting) {
-    pick = status.viaAirPlay ? CastPick.airPlay : CastPick.chromecast;
+  final current = service.tv;
+  if (current != null) {
+    pick = CastPick.dawnTv(current);
+  } else if (status != null && status.isCasting) {
+    pick = status.viaAirPlay
+        ? const CastPick.airPlay()
+        : const CastPick.chromecast();
   } else {
-    final picked = await showCastPicker(context);
+    final picked = await showCastPicker(context,
+        chromecastRefusal: target.refusal, airPlayRefusal: airTarget.refusal);
     if (!context.mounted || picked == null) return false;
     pick = picked;
+  }
+
+  if (pick.kind == CastKind.dawnTv) {
+    try {
+      await service.playOn(
+        pick.tv!,
+        request?.call() ??
+            PlayerRequest(
+              queue: [
+                PlayerItem(
+                  streamRef: streamRef,
+                  title: title,
+                  subtitle: subtitle,
+                  contentKey: contentKeyFor(
+                      accountId: streamRef.accountId,
+                      type: streamRef.type,
+                      id: streamRef.streamId),
+                  isLive: isLive,
+                ),
+              ],
+              resumeFromSeconds: isLive ? null : positionSeconds,
+            ),
+      );
+    } on LinkException catch (e) {
+      if (context.mounted) _toast(context, '$e');
+      return false;
+    }
+    if (context.mounted) unawaited(showCastRemote(context));
+    return true;
+  }
+  if (pick.kind == CastKind.chromecast && !target.canCast) {
+    _toast(context, target.refusal!);
+    return false;
   }
 
   ref.read(castNowPlayingProvider.notifier).set(title, subtitle);
 
   // AirPlay (iPhone): Apple's own list chooses the device, and choosing one
   // starts the stream — there is no separate "load".
-  if (pick == CastPick.airPlay) {
-    final airTarget = castTargetFor(streamRef, url, airPlay: true);
+  if (pick.kind == CastKind.airPlay) {
     if (!airTarget.canCast) {
       _toast(context, airTarget.refusal!);
       return false;
@@ -179,6 +223,7 @@ class CastButton extends ConsumerWidget {
     this.subtitle,
     this.isLive = false,
     this.positionSeconds = 0,
+    this.request,
   });
 
   final StreamRef streamRef;
@@ -186,6 +231,9 @@ class CastButton extends ConsumerWidget {
   final String? subtitle;
   final bool isLive;
   final int positionSeconds;
+
+  /// See [beginCast].
+  final PlayerRequest Function()? request;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -205,7 +253,8 @@ class CastButton extends ConsumerWidget {
               title: title,
               subtitle: subtitle,
               isLive: isLive,
-              positionSeconds: positionSeconds);
+              positionSeconds: positionSeconds,
+              request: request);
         }
       },
     );
@@ -246,7 +295,7 @@ class CastMiniBar extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(nowPlaying?.title ?? 'Casting',
+                    Text(status.title ?? nowPlaying?.title ?? 'Casting',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -322,7 +371,12 @@ class _CastRemoteState extends ConsumerState<_CastRemote> {
     });
 
     final status = ref.watch(castStatusProvider).value ?? const CastStatus();
-    final nowPlaying = ref.watch(castNowPlayingProvider);
+    // A paired TV says itself what is on, which may be the next episode.
+    final handedOver = ref.watch(castNowPlayingProvider);
+    final title = status.title;
+    final nowPlaying = title == null
+        ? handedOver
+        : (title: title, subtitle: status.subtitle);
     final service = ref.read(castServiceProvider);
     // Live has no meaningful scrubber; VOD gets one once the receiver reports a
     // duration.

@@ -10,6 +10,8 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../core/widgets/tv_initial_focus.dart';
 import '../../../data/db/app_database.dart' show CatalogKind;
+import '../../../data/link/link_providers.dart';
+import '../../../data/link/link_store.dart';
 import '../../../data/notifications/reminder_service.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
@@ -70,13 +72,7 @@ enum SettingsSection {
 /// Saves a preference change the way every row does: write it, stamp it so
 /// sync's last-write-wins favours this edit (§9), and refresh the readers.
 Future<void> Function(Preferences) _prefsSaver(WidgetRef ref) =>
-    (updated) async {
-      await ref.read(preferencesRepositoryProvider).save(updated);
-      await ref
-          .read(syncConfigStoreProvider)
-          .setPreferencesChangedAt(DateTime.now().toUtc());
-      ref.invalidate(preferencesProvider);
-    };
+    ref.read(savePreferencesProvider);
 
 Preferences _prefsOf(WidgetRef ref) =>
     ref.watch(preferencesProvider).value ?? const Preferences.defaults();
@@ -796,7 +792,29 @@ class SettingsSectionScreen extends ConsumerWidget {
 
   List<Widget> _devices(BuildContext context, WidgetRef ref) {
     final syncOn = ref.watch(syncConfigProvider).value?.isConfigured ?? false;
+    final peers = ref.watch(linkPeersProvider).value ?? const <LinkPeer>[];
     return [
+      if (peers.isNotEmpty) ...[
+        const _SectionLabel('Paired'),
+        for (final peer in peers)
+          ListTile(
+            leading: Icon(peer.canCall ? Icons.tv : Icons.smartphone),
+            title: Text(peer.name),
+            subtitle: Text(_lastSynced(peer.lastSyncAt), style: _secondary),
+            trailing: const Icon(Icons.link_off),
+            onTap: () => _unpair(context, ref, peer),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Text(
+            'Playlists, watch progress, My List and languages stay the same '
+            'on paired devices. They update each other whenever Dawn Player '
+            'is open on both, on the same Wi-Fi.',
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+          ),
+        ),
+        const _SectionLabel('Add a device'),
+      ],
       // Both directions exist on every device, but the one that matches what
       // you are holding comes first — a TV is nearly always the device being
       // set up, and a phone the one doing the setting up.
@@ -805,7 +823,7 @@ class SettingsSectionScreen extends ConsumerWidget {
           leading: const Icon(Icons.phonelink_ring),
           title: const Text('Pair with your phone'),
           subtitle: Text(
-              'Copy your playlists and settings across, without typing',
+              'Your playlists, history and My List, on this TV too',
               style: _secondary),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => context.push('/pair/receive'),
@@ -814,7 +832,7 @@ class SettingsSectionScreen extends ConsumerWidget {
         ListTile(
           leading: const Icon(Icons.tv),
           title: const Text('Set up a TV'),
-          subtitle: Text('Send your playlists and settings to another device',
+          subtitle: Text('One scan, and it stays the same as this phone',
               style: _secondary),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => context.push('/pair/send'),
@@ -830,16 +848,54 @@ class SettingsSectionScreen extends ConsumerWidget {
       ],
       ListTile(
         leading: const Icon(Icons.sync),
-        title: const Text('Sync'),
+        title: const Text('Your own sync server'),
         subtitle: Text(
             syncOn
-                ? 'On — progress, My List and settings follow you'
-                : 'Off',
+                ? 'On. Syncs outside your home as well'
+                : 'Optional, for people who run one',
             style: _secondary),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => context.push('/settings/sync'),
       ),
     ];
+  }
+
+  static String _lastSynced(DateTime? at) {
+    if (at == null) return 'Not synced yet';
+    final ago = DateTime.now().toUtc().difference(at);
+    if (ago.inMinutes < 2) return 'Up to date';
+    if (ago.inMinutes < 60) return 'Last synced ${ago.inMinutes} minutes ago';
+    if (ago.inHours < 24) {
+      return 'Last synced ${ago.inHours} '
+          '${ago.inHours == 1 ? 'hour' : 'hours'} ago';
+    }
+    return 'Last synced ${ago.inDays} ${ago.inDays == 1 ? 'day' : 'days'} ago';
+  }
+
+  Future<void> _unpair(
+      BuildContext context, WidgetRef ref, LinkPeer peer) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('Unpair ${peer.name}?'),
+        content: const Text(
+            'The two stop updating each other. Everything that is on them now '
+            'stays there.'),
+        actions: [
+          TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Unpair')),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref.read(linkServiceProvider).removePeer(peer.id);
+    }
   }
 
   List<Widget> _advanced(BuildContext context, WidgetRef ref,

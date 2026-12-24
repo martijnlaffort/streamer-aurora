@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../data/providers.dart';
+import '../../../data/sync/sync_providers.dart';
 import '../../../domain/models/models.dart';
 
 /// Content-language picker (PRD §8.3). IPTV panels tag language on the
@@ -32,10 +33,9 @@ class ContentLanguagesScreen extends ConsumerWidget {
       }
       // Everything on → store null so future new languages stay visible too.
       final save = current.length >= allCodes.length ? null : current.toList();
-      await ref.read(preferencesRepositoryProvider).save(save == null
+      await ref.read(savePreferencesProvider)(save == null
           ? prefs.copyWith(clearContentLanguages: true)
           : prefs.copyWith(contentLanguages: save));
-      ref.invalidate(preferencesProvider);
     }
 
     return Scaffold(
@@ -45,10 +45,8 @@ class ContentLanguagesScreen extends ConsumerWidget {
           if (prefs.contentLanguages != null)
             TextButton(
               onPressed: () async {
-                await ref
-                    .read(preferencesRepositoryProvider)
-                    .save(prefs.copyWith(clearContentLanguages: true));
-                ref.invalidate(preferencesProvider);
+                await ref.read(savePreferencesProvider)(
+                    prefs.copyWith(clearContentLanguages: true));
               },
               child: const Text('Show all'),
             ),

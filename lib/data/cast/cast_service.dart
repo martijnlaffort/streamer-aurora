@@ -4,6 +4,9 @@ import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../link/link_providers.dart';
+import 'cast_router.dart';
+
 /// A Chromecast on the network.
 class CastDevice {
   const CastDevice({
@@ -29,6 +32,10 @@ class CastStatus {
     this.positionSeconds = 0,
     this.durationSeconds = 0,
     this.viaAirPlay = false,
+    this.viaDawn = false,
+    this.title,
+    this.subtitle,
+    this.contentKey,
   });
 
   final CastState state;
@@ -38,6 +45,14 @@ class CastStatus {
 
   /// Playing on an AirPlay device (iPhone) rather than a Chromecast.
   final bool viaAirPlay;
+
+  /// Playing in Dawn Player on a paired television (see CastRouter). Only then
+  /// does the other side say what it is playing, which can be the next episode
+  /// by now.
+  final bool viaDawn;
+  final String? title;
+  final String? subtitle;
+  final String? contentKey;
 
   bool get isCasting =>
       state == CastState.connected ||
@@ -175,11 +190,12 @@ class CastService {
   }
 }
 
-final castServiceProvider = Provider<CastService>((ref) => CastService.instance);
-
-/// Whether this build/device can cast at all. Drives whether the button exists.
-final castAvailableProvider = FutureProvider<bool>(
-    (ref) => ref.watch(castServiceProvider).isAvailable());
+final castServiceProvider = Provider<CastRouter>((ref) {
+  final router = CastRouter(
+      native: CastService.instance, link: ref.watch(linkServiceProvider));
+  ref.onDispose(router.dispose);
+  return router;
+});
 
 /// Devices currently visible. Discovery runs only while something is listening,
 /// because an active scan is power-hungry.

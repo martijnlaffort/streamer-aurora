@@ -4,23 +4,21 @@ import 'dart:math';
 import 'package:dawnplayer/data/sources/playlist_source.dart'
     show SourceException;
 import 'package:dawnplayer/data/sync/lan_pairing.dart';
-import 'package:dawnplayer/data/sync/pairing_service.dart';
+import 'package:dawnplayer/data/sync/pairing_payload.dart';
 import 'package:dawnplayer/features/settings/presentation/pair_scan_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-PairingPayload _payload() => PairingPayload.fromJson({
-      'version': 1,
-      'tmdb_api_key': 'abc123',
-      'accounts': [
-        {
-          'type': 'xtream',
-          'name': 'Home',
-          'server_url': 'http://panel.example:8080',
-          'username': 'user',
-          'password': 'secret',
-        },
-      ],
-    }, DateTime.utc(2026, 11, 27));
+PairingPayload _payload() => const PairingPayload(
+      deviceId: 'phone-1',
+      deviceName: 'Test phone',
+      state: {
+        'accounts': [
+          {'id': 'a1', 'server_url': 'http://panel.example', 'password': 'secret'},
+        ],
+      },
+    );
+
+const PairingIdentity _tv = (id: 'tv-1', name: 'Test TV', linkPort: 47480);
 
 void main() {
   group('LanPairingCode', () {
@@ -57,13 +55,14 @@ void main() {
   });
 
   group('PairScanScreen QR', () {
-    test('round-trips code, host and port', () {
+    test('round-trips code, host, port and key', () {
       final uri = PairScanScreen.uriFor(
-          code: 'AB3K7Q', host: '192.168.178.92', port: 47471);
+          code: 'AB3K7Q', host: '192.168.178.92', port: 47471, key: 'a+b/c=');
       final scan = PairScanScreen.parse(uri)!;
       expect(scan.code, 'AB3K7Q');
       expect(scan.host, '192.168.178.92');
       expect(scan.port, 47471);
+      expect(scan.key, 'a+b/c=');
     });
 
     test('a bare code has no address', () {
@@ -79,7 +78,7 @@ void main() {
 
     setUp(() async {
       host = LanPairingHost(random: Random(1));
-      await host.start(advertise: InternetAddress.loopbackIPv4);
+      await host.start(_tv, advertise: InternetAddress.loopbackIPv4);
     });
 
     tearDown(() => host.close());
@@ -87,14 +86,67 @@ void main() {
     test('the code alone finds the TV and delivers the payload', () async {
       // The code says ".1"; this "phone" lives on 127.0.0.x.
       final client = LanPairingClient(localPrefixes: () async => ['127.0.0']);
-      await client.send(code: host.code, payload: _payload());
+      final tv = await client.send(code: host.code, payload: _payload());
 
-      final received = await host.received;
-      expect(received.accounts, hasLength(1));
-      expect(received.accounts.single.username, 'user');
-      expect(received.accounts.single.password, 'secret');
-      expect(received.tmdbApiKey, 'abc123');
-      expect(received.sync, isNull);
+      final (:payload, :phone) = await host.received;
+      expect(payload.playlistCount, 1);
+      expect((payload.state['accounts'] as List).single['password'], 'secret');
+      expect(payload.sync, isNull);
+
+      // Each knows the other, by the same key, and only the phone calls.
+      expect(tv.id, 'tv-1');
+      expect(tv.name, 'Test TV');
+      expect(tv.host, '127.0.0.1');
+      expect(tv.port, 47480);
+      expect(phone.id, 'phone-1');
+      expect(phone.name, 'Test phone');
+      expect(phone.canCall, isFalse);
+      expect(phone.key, hasLength(32));
+      expect(phone.key, tv.key);
+    });
+
+    test('nothing readable crosses the network', () async {
+      // A listener in between, that passes everything on and keeps a copy.
+      final overheard = StringBuffer();
+      final tap = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(tap.close);
+      tap.listen((phone) async {
+        final tv = await Socket.connect('127.0.0.1', host.port);
+        phone.listen((data) {
+          overheard.write(String.fromCharCodes(data));
+          tv.add(data);
+        }, onDone: tv.destroy, onError: (Object _) => tv.destroy());
+        tv.listen((data) {
+          overheard.write(String.fromCharCodes(data));
+          phone.add(data);
+        }, onDone: phone.destroy, onError: (Object _) => phone.destroy());
+      });
+      final client = LanPairingClient(localPrefixes: () async => []);
+      await client.send(
+          code: host.code,
+          host: '127.0.0.1',
+          port: tap.port,
+          payload: _payload());
+      expect((await host.received).payload.playlistCount, 1);
+      expect(overheard.toString(), contains('dawnplayer'));
+      for (final secret in ['secret', 'panel.example', host.code, 'Test phone']) {
+        expect(overheard.toString(), isNot(contains(secret)));
+      }
+    });
+
+    test('a scanned TV is the one that was scanned', () async {
+      final client = LanPairingClient(localPrefixes: () async => []);
+      await expectLater(
+        client.send(
+          code: host.code,
+          host: '127.0.0.1',
+          port: host.port,
+          key: 'another key',
+          payload: _payload(),
+        ),
+        throwsA(isA<SourceException>().having(
+            (e) => e.message, 'message', contains('not the TV you scanned'))),
+      );
     });
 
     test('a scanned address works without a matching network prefix',
@@ -104,9 +156,10 @@ void main() {
         code: host.code,
         host: '127.0.0.1',
         port: host.port,
+        key: host.publicKey,
         payload: _payload(),
       );
-      expect((await host.received).accounts, hasLength(1));
+      expect((await host.received).payload.playlistCount, 1);
     });
 
     test('a wrong code is rejected, and too many close the session',
@@ -120,8 +173,8 @@ void main() {
       );
 
       // Listen before the session can fail, so the error is not unhandled.
-      final outcome = host.received.then<Object?>((_) => null,
-          onError: (Object e) => e);
+      final outcome = host.received
+          .then<Object?>((_) => null, onError: (Object e) => e);
 
       for (var i = 0; i < LanPairingHost.maxWrongAttempts; i++) {
         await expectLater(
@@ -158,13 +211,13 @@ void main() {
         payload: _payload(),
       );
       await Future<void>.delayed(const Duration(milliseconds: 800));
-      await late.start(advertise: InternetAddress.loopbackIPv4);
+      await late.start(_tv, advertise: InternetAddress.loopbackIPv4);
       addTearDown(late.close);
       // Same seed, same port slot: the new host has the code the client sent.
       expect(late.code, code);
       expect(late.port, port);
       await sending;
-      expect((await late.received).accounts, hasLength(1));
+      expect((await late.received).payload.playlistCount, 1);
     });
 
     test('an unreachable TV gives a readable error', () async {

@@ -6,17 +6,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../data/link/link_providers.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sync/lan_pairing.dart';
-import '../../../data/sync/pairing_service.dart';
+import '../../../data/sync/pairing_payload.dart';
 import '../../../data/sync/sync_providers.dart';
 import 'pair_scan_screen.dart';
 
 /// The sending side of pairing — the phone that is already set up.
 ///
-/// Takes the code shown on the TV and pushes this device's playlists and sync
-/// settings to it.
+/// Takes the code shown on the TV and sends it everything this device has. The
+/// two stay paired from then on; see LinkService.
 class PairTvScreen extends ConsumerStatefulWidget {
   const PairTvScreen({super.key});
 
@@ -50,47 +51,50 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
   /// told us. Without them the TV is found from the code itself, which carries
   /// its address on the home network.
   ///
-  /// Nothing has to be set up on this phone first: the playlists go straight
-  /// to the TV over the local network. Sync settings travel along only when
-  /// this phone has sync switched on, so a TV paired from a synced phone
-  /// syncs too.
-  Future<void> _send({String? host, int? port}) async {
+  /// Nothing has to be set up on this phone first: everything goes straight to
+  /// the TV over the local network.
+  Future<void> _send({String? host, int? port, String? key}) async {
     setState(() {
       _sending = true;
       _error = null;
       _done = null;
     });
     try {
-      // getAccounts resolves each password from the keychain, which is what
-      // makes the TV need no typing at all.
-      final accounts = await ref.read(accountRepositoryProvider).getAccounts();
-      if (accounts.isEmpty) {
+      final link = ref.read(linkServiceProvider);
+      final television = isTelevisionOf(ref);
+      final config = await ref.read(syncConfigProvider.future);
+      final prefs = await ref.read(preferencesProvider.future);
+      if (prefs.titleLanguage == null) {
+        // Following this phone's language is a choice too, and the TV may be
+        // set to another one.
+        await ref.read(savePreferencesProvider)(
+            prefs.copyWith(titleLanguage: deviceTitleLanguage()));
+      }
+      final payload = PairingPayload(
+        deviceId: await link.deviceId(),
+        deviceName: await thisDeviceName(television: television),
+        state: await ref.read(sharedStateProvider).collect(),
+        sync: config.isConfigured ? config : null,
+      );
+      if (payload.playlistCount == 0) {
         setState(() {
-          _error = 'There are no playlists on this phone to send.';
+          _error = 'There is no playlist on this phone that a TV can use. A '
+              'playlist opened from a file only works on the device it is on.';
           _sending = false;
         });
         return;
       }
-      final config = await ref.read(syncConfigProvider.future);
-      final prefs = await ref.read(preferencesProvider.future);
-      await LanPairingClient().send(
+      final tv = await LanPairingClient().send(
         code: _code.text,
         host: host,
         port: port,
-        payload: PairingPayload(
-          accounts: accounts,
-          sync: config.isConfigured ? config : null,
-          tmdbApiKey: prefs.tmdbApiKey,
-        ),
+        key: key,
+        payload: payload,
       );
+      await link.addPeer(tv.copyWith(lastSyncAt: DateTime.now().toUtc()));
       if (!mounted) return;
-      final playlists = accounts.length == 1
-          ? '1 playlist'
-          : '${accounts.length} playlists';
       setState(() {
-        _done = config.isConfigured
-            ? 'Sent $playlists and your sync settings.'
-            : 'Sent $playlists.';
+        _done = 'Paired with ${tv.name}.';
         _sending = false;
       });
     } on Object catch (e) {
@@ -112,7 +116,7 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
         MaterialPageRoute(builder: (_) => const PairScanScreen()));
     if (result == null || !mounted) return;
     setState(() => _code.text = result.code);
-    await _send(host: result.host, port: result.port);
+    await _send(host: result.host, port: result.port, key: result.key);
   }
 
   @override
@@ -140,7 +144,10 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
                       children: [
                         Text(_done!, style: AppTypography.body),
                         const SizedBox(height: 4),
-                        Text('Your TV should be ready now.',
+                        Text(
+                            'Your playlists, watch progress and My List are on '
+                            'it, and stay the same on both from now on. You '
+                            'can also send a film to it with the cast button.',
                             style: TextStyle(
                                 color: AppColors.textSecondary, fontSize: 12)),
                       ],
@@ -152,7 +159,7 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
             const SizedBox(height: 20),
           ],
           Text(
-            'On your TV, open Dawn Player and go to Settings → Pair with your '
+            'On your TV, open Dawn Player and choose Pair with your '
             'phone. Enter the code it shows here, or scan the square beside it.',
             style: TextStyle(color: AppColors.textSecondary, height: 1.4),
           ),
@@ -212,10 +219,10 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
           ),
           const SizedBox(height: 24),
           Text(
-            'Your phone and TV need to be on the same Wi-Fi. This sends your '
-            'playlists — including their passwords — straight to the TV over '
-            'your home network, so nothing has to be typed on it. Nothing goes '
-            'through the internet. If you use sync, its settings go along too.',
+            'Your phone and TV need to be on the same Wi-Fi. Everything goes '
+            'straight to the TV over your home network, encrypted, and nothing '
+            'goes through the internet. That includes the passwords of your '
+            'playlists, so nothing has to be typed on the TV.',
             style: TextStyle(
                 color: AppColors.textSecondary, fontSize: 12, height: 1.4),
           ),

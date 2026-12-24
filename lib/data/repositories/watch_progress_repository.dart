@@ -145,6 +145,14 @@ class WatchProgressRepository {
     );
   }
 
+  /// Notes which series an episode belongs to. Not an edit: the position and
+  /// its time stay as they are.
+  Future<void> rememberSeries(String contentKey, String seriesId) async {
+    await (_db.watchProgressTable.update()
+          ..where((t) => t.contentKey.equals(contentKey)))
+        .write(WatchProgressTableCompanion(seriesId: Value(seriesId)));
+  }
+
   /// Marks the pushed [entries] synced — but only rows still at the pushed
   /// `updatedAt`. If a local save bumped a row's `updatedAt` between the push
   /// snapshot and here, that row stays dirty and is pushed on the next sync, so

@@ -34,6 +34,19 @@ class SyncResult {
         error: error,
       );
 
+  /// Both results as one, for a sync with more than one other side.
+  SyncResult combine(SyncResult other) => SyncResult(
+        pulledProgress: pulledProgress + other.pulledProgress,
+        pushedProgress: pushedProgress + other.pushedProgress,
+        pulledSeriesIds: {...pulledSeriesIds, ...other.pulledSeriesIds},
+        accountsChanged: accountsChanged || other.accountsChanged,
+        preferencesChanged: preferencesChanged || other.preferencesChanged,
+        favoritesChanged: favoritesChanged || other.favoritesChanged,
+        overridesChanged: overridesChanged || other.overridesChanged,
+        backfilledTitles: backfilledTitles || other.backfilledTitles,
+        error: error ?? other.error,
+      );
+
   final int pulledProgress;
   final int pushedProgress;
 
@@ -155,9 +168,32 @@ class SyncService {
     }
   }
 
+  /// From when to ask the server for progress; null for all of it.
+  ///
+  /// The server filters on when an edit was MADE, not on when it arrived. A
+  /// phone that stops a film at 20:00:00 and pushes that eight seconds later
+  /// was missed for good by a television that synced in between, and so was
+  /// everything a phone had watched offline. So: look back a little further
+  /// than the last sync each time, and at everything once per launch.
+  Future<DateTime?> _pullFrom() async {
+    final last = await _configStore.lastSyncAt();
+    final now = _clock();
+    final full = _lastFullPull;
+    if (last == null ||
+        full == null ||
+        now.difference(full) >= _fullPullEvery) {
+      _lastFullPull = now;
+      return null;
+    }
+    return last.subtract(_pullOverlap);
+  }
+
+  static const _pullOverlap = Duration(minutes: 10);
+  static const _fullPullEvery = Duration(hours: 1);
+  DateTime? _lastFullPull;
+
   Future<({int pulled, Set<String> seriesIds})> _reconcileProgress() async {
-    final since = await _configStore.lastSyncAt();
-    final remote = await _progress.pullSince(since);
+    final remote = await _progress.pullSince(await _pullFrom());
     var applied = 0;
     final seriesIds = <String>{};
     for (final r in remote) {

@@ -4,14 +4,20 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data' show BytesBuilder;
 
+import 'package:cryptography/cryptography.dart' show SimpleKeyPair;
+
 import '../sources/playlist_source.dart' show SourceException;
-import 'pairing_service.dart' show PairingPayload;
+import '../link/link_crypto.dart';
+import '../link/link_store.dart' show LinkPeer;
+import 'pairing_payload.dart';
 
 /// Pairing over the home network, with no server in between.
 ///
 /// The device being set up (normally the TV) opens a small HTTP listener on
 /// the local network and shows a six-character code plus a QR. The phone sends
-/// its [PairingPayload] straight to that listener. Nothing leaves the house,
+/// its [PairingPayload] straight to that listener, encrypted, and the two keep
+/// the key they agreed on for everything after (see LinkService): pairing is
+/// done once, and they stay in sync from then on. Nothing leaves the house,
 /// nothing has to be configured first, and no server of ours is in the data
 /// path — which is what the privacy policy promises, and what the earlier
 /// server-relayed pairing could only offer to people running their own sync
@@ -122,7 +128,26 @@ bool isPrivateIPv4(InternetAddress address) {
 }
 
 const _pairPath = '/dawnplayer/pair';
-const _maxBodyBytes = 2 * 1024 * 1024;
+const _maxBodyBytes = 16 * 1024 * 1024;
+
+/// Version 1 sent the setup unencrypted, once, and was never released.
+const _pairVersion = 2;
+
+const _askContext = 'dawnplayer pairing|ask';
+const _answerContext = 'dawnplayer pairing|answer';
+
+/// How the device being set up introduces itself to the phone.
+typedef PairingIdentity = ({
+  /// This device's id and name; see LinkStore.
+  String id,
+  String name,
+
+  /// Where it will answer the phone from now on; see LinkService.
+  int linkPort,
+});
+
+/// What the receiving side ends up with: the phone's setup, and the phone.
+typedef PairingResult = ({PairingPayload payload, LinkPeer phone});
 
 /// The receiving side: listens on the local network for one payload.
 class LanPairingHost {
@@ -133,21 +158,28 @@ class LanPairingHost {
   static const maxWrongAttempts = 5;
 
   final Random _random;
-  final _received = Completer<PairingPayload>();
+  final _received = Completer<PairingResult>();
   HttpServer? _server;
   int _wrongAttempts = 0;
+  late final SimpleKeyPair _keys;
+  late final PairingIdentity _identity;
 
   late final String code;
   late final InternetAddress address;
   late final int port;
 
-  /// Completes with the phone's payload, or with a [SourceException] when too
+  /// This session's public key. In the QR, so that a phone that scans it can
+  /// tell it is talking to the screen in front of it.
+  late final String publicKey;
+
+  /// Completes with the phone's setup, or with a [SourceException] when too
   /// many wrong codes were tried.
-  Future<PairingPayload> get received => _received.future;
+  Future<PairingResult> get received => _received.future;
 
   /// Opens the listener. [advertise] overrides the address the code describes
   /// (tests use loopback); normally it is this device's home-network address.
-  Future<void> start({InternetAddress? advertise}) async {
+  Future<void> start(PairingIdentity identity,
+      {InternetAddress? advertise}) async {
     final InternetAddress target;
     if (advertise != null) {
       target = advertise;
@@ -160,6 +192,9 @@ class LanPairingHost {
       }
       target = candidates.first;
     }
+    _identity = identity;
+    _keys = await LinkCrypto.newKeyPair();
+    publicKey = await LinkCrypto.publicKeyOf(_keys);
 
     HttpServer? server;
     var slot = 0;
@@ -204,9 +239,10 @@ class LanPairingHost {
       }
       if (request.method == 'GET') {
         // Lets a phone confirm it found a Dawn Player and not something else
-        // that happens to listen on this port.
+        // that happens to listen on this port, and start the key exchange.
         response.statusCode = HttpStatus.ok;
-        response.write(jsonEncode({'app': 'dawnplayer', 'v': 1}));
+        response.write(jsonEncode(
+            {'app': 'dawnplayer', 'v': _pairVersion, 'key': publicKey}));
         return;
       }
       if (request.method != 'POST') {
@@ -229,9 +265,18 @@ class LanPairingHost {
       if (body is! Map) {
         return _reply(response, HttpStatus.badRequest, 'Bad request');
       }
+      final phoneKey = body['key'], box = body['box'];
+      if (phoneKey is! String || box is! String) {
+        return _reply(response, HttpStatus.forbidden,
+            'Update Dawn Player on your phone, then pair again.');
+      }
 
-      final sent = LanPairingCode.normalize('${body['code'] ?? ''}');
-      if (sent != code) {
+      // The code went into the keys, so a message that opens proves the phone
+      // was given the right one. The code itself is never sent.
+      final keys = await LinkCrypto.agree(
+          own: _keys, otherPublicKey: phoneKey, code: code);
+      final message = await LinkCrypto.open(box, keys.pairing, _askContext);
+      if (message is! Map<String, dynamic>) {
         _wrongAttempts++;
         await _reply(response, HttpStatus.forbidden,
             'That code does not match the one on your TV.');
@@ -241,20 +286,29 @@ class LanPairingHost {
         }
         return;
       }
-
-      final rawPayload = body['payload'];
-      if (rawPayload is! Map) {
+      final payload = PairingPayload.fromJson(message);
+      if (payload == null) {
         return _reply(response, HttpStatus.badRequest, 'Missing payload');
       }
-      final payload = PairingPayload.fromJson(
-          rawPayload.cast<String, dynamic>(), DateTime.now().toUtc());
 
       // Answer first, so the phone sees success before this side tears the
       // listener down.
       response.statusCode = HttpStatus.ok;
-      response.write(jsonEncode({'ok': true}));
+      response.write(jsonEncode({
+        'box': await LinkCrypto.seal({
+          'id': _identity.id,
+          'name': _identity.name,
+          'port': _identity.linkPort,
+        }, keys.pairing, _answerContext),
+      }));
       await response.close();
-      if (!_received.isCompleted) _received.complete(payload);
+      if (!_received.isCompleted) {
+        _received.complete((
+          payload: payload,
+          phone: LinkPeer(
+              id: payload.deviceId, name: payload.deviceName, key: keys.link),
+        ));
+      }
       return;
     } on FormatException {
       return _reply(response, HttpStatus.badRequest, 'Bad request');
@@ -328,15 +382,17 @@ class LanPairingClient {
     }.toList();
   }
 
-  /// Sends [payload] to the TV showing [code].
+  /// Sends [payload] to the TV showing [code], and returns the TV: what this
+  /// phone needs to reach it from now on.
   ///
-  /// [host] and [port] come from a scanned QR; without them the TV is found
-  /// from the code and this device's own network prefix.
-  Future<void> send({
+  /// [host], [port] and [key] come from a scanned QR; without them the TV is
+  /// found from the code and this device's own network prefix.
+  Future<LinkPeer> send({
     required String code,
     required PairingPayload payload,
     String? host,
     int? port,
+    String? key,
   }) async {
     final normalized = LanPairingCode.normalize(code);
     final targets = <(String, int)>[];
@@ -361,14 +417,14 @@ class LanPairingClient {
           'network as your TV and try again.');
     }
 
-    final body = jsonEncode({'code': normalized, 'payload': payload.toJson()});
     final deadline = DateTime.now().add(retryFor);
     while (true) {
       for (final (targetHost, targetPort) in targets) {
-        final result = await _post(targetHost, targetPort, body);
+        final result =
+            await _pair(targetHost, targetPort, normalized, payload, key);
         switch (result) {
-          case _Sent():
-            return;
+          case _Sent(:final tv):
+            return tv;
           case _Rejected(:final message):
             // We reached a TV and it said no; another address will not help.
             throw SourceException(message);
@@ -386,28 +442,69 @@ class LanPairingClient {
         'again.');
   }
 
-  Future<_PostResult> _post(String host, int port, String body) async {
+  Future<_PostResult> _pair(String host, int port, String code,
+      PairingPayload payload, String? scannedKey) async {
     final client = HttpClient()..connectionTimeout = connectTimeout;
-    try {
-      final request = await client.postUrl(
-          Uri(scheme: 'http', host: host, port: port, path: _pairPath));
-      request.headers.contentType = ContentType.json;
-      request.write(body);
+    Future<(int, Map<String, dynamic>)> call(String method,
+        [Object? body]) async {
+      final request = await client.openUrl(
+          method, Uri(scheme: 'http', host: host, port: port, path: _pairPath));
+      if (body != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode(body));
+      }
       final response =
           await request.close().timeout(const Duration(seconds: 15));
-      final text = await utf8.decodeStream(response);
-      String? message;
-      try {
-        final json = jsonDecode(text);
-        if (json is Map && json['message'] is String) {
-          message = json['message'] as String;
-        }
-      } on FormatException {
-        // Not one of ours.
+      final json = jsonDecode(await utf8.decodeStream(response));
+      return (
+        response.statusCode,
+        json is Map<String, dynamic> ? json : const <String, dynamic>{},
+      );
+    }
+
+    try {
+      final (_, hello) = await call('GET');
+      if (hello['app'] != 'dawnplayer') return const _Unreachable();
+      final tvKey = hello['key'];
+      if (tvKey is! String) {
+        return const _Rejected(
+            'Update Dawn Player on your TV, then pair again.');
       }
-      switch (response.statusCode) {
+      // The code on its own cannot rule out another device pretending to be
+      // the TV; the key in the QR can.
+      if (scannedKey != null && scannedKey != tvKey) {
+        return const _Rejected(
+            'That is not the TV you scanned. Start pairing again on your TV '
+            'and scan the new code.');
+      }
+      final own = await LinkCrypto.newKeyPair();
+      final keys = await LinkCrypto.agree(
+          own: own, otherPublicKey: tvKey, code: code);
+      final (status, reply) = await call('POST', {
+        'v': _pairVersion,
+        'key': await LinkCrypto.publicKeyOf(own),
+        'box':
+            await LinkCrypto.seal(payload.toJson(), keys.pairing, _askContext),
+      });
+      final message = reply['message'] as String?;
+      switch (status) {
         case HttpStatus.ok:
-          return const _Sent();
+          final box = reply['box'];
+          final tv = box is String
+              ? await LinkCrypto.open(box, keys.pairing, _answerContext)
+              : null;
+          if (tv is! Map ||
+              tv['id'] is! String ||
+              tv['port'] is! int) {
+            return const _Unreachable();
+          }
+          return _Sent(LinkPeer(
+            id: tv['id'] as String,
+            name: tv['name'] as String? ?? 'TV',
+            key: keys.link,
+            host: host,
+            port: tv['port'] as int,
+          ));
         case HttpStatus.forbidden:
           return _Rejected(
               message ?? 'That code does not match the one on your TV.');
@@ -431,7 +528,8 @@ sealed class _PostResult {
 }
 
 class _Sent extends _PostResult {
-  const _Sent();
+  const _Sent(this.tv);
+  final LinkPeer tv;
 }
 
 class _Rejected extends _PostResult {

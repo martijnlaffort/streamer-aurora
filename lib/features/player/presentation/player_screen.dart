@@ -20,6 +20,8 @@ import '../../../core/utils/duration_format.dart';
 import '../../../core/widgets/focus_highlight.dart';
 import '../../../data/cast/cast_service.dart';
 import '../../../data/cast/cast_url.dart';
+import '../../../data/link/link_service.dart';
+import '../../../data/link/remote_playback.dart';
 import '../../../data/providers.dart';
 import '../../../data/repositories/watch_progress_repository.dart';
 import '../../../data/sync/playback_activity.dart';
@@ -74,7 +76,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver
+    implements RemotePlayer {
   late final Player _player;
   late final VideoController _controller;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -100,6 +103,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// landscape.
   late final PlaybackActivity _playbackActivity =
       ref.read(playbackActivityProvider);
+
+  /// Where a paired phone finds this player; grabbed once, like the above.
+  late final RemotePlayback _remotePlayback =
+      ref.read(remotePlaybackProvider);
 
   // Clamped: a caller can hand over a stale or -1 start index (an episode that
   // fell out of a refreshed list), and `queue[_index]` must never RangeError.
@@ -454,6 +461,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Keep background catalogue catch-up off the connection while we stream —
     // it is a big enough fetch to show up as buffering.
     _playbackActivity.enter();
+    _remotePlayback.attach(this);
     // PopScope's canPop depends on where focus currently sits, and focus
     // changes do not rebuild by themselves.
     _keyboardFocus.addListener(() {
@@ -477,13 +485,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (prefs.showPlaybackStats) _startStatsPolling();
     });
 
-    // Cast is Android + Play Services only, and is pointless on a television —
-    // you are already on the big screen — so the button never appears there.
+    // Pointless on a television — you are already on the big screen — so the
+    // button never appears there.
     final cast = ref.read(castServiceProvider);
     Future(() async {
-      final onTv = await ref.read(isTelevisionProvider.future);
-      final available = await cast.isAvailable();
-      if (!mounted || onTv || !available) return;
+      final offered = await ref.read(castOfferedProvider.future);
+      if (!mounted || !offered) return;
       setState(() => _castAvailable = true);
       _castSub = cast.status.listen(_onCastStatus);
     });
@@ -667,6 +674,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       tourOpenLanguages = null;
     }
     _castSub?.cancel();
+    _remotePlayback.detach(this);
     _playbackActivity.leave();
     WidgetsBinding.instance.removeObserver(this);
     // Save on exit (PRD §8.9) before the player goes away.
@@ -1013,12 +1021,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _savePreferences(Preferences prefs) async {
     _prefs = prefs;
-    await ref.read(preferencesRepositoryProvider).save(prefs);
-    // Stamp the change so sync's last-write-wins favours this device (§9).
-    await ref
-        .read(syncConfigStoreProvider)
-        .setPreferencesChangedAt(DateTime.now().toUtc());
-    ref.invalidate(preferencesProvider);
+    await ref.read(savePreferencesProvider)(prefs);
   }
 
   /// Opens [_current]. [isRetry] marks an automatic reconnect, which keeps the
@@ -2371,8 +2374,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   void _onCastStatus(CastStatus status) {
     if (!mounted) return;
-    final wasCasting = _cast.isCasting;
+    final before = _cast;
+    final wasCasting = before.isCasting;
     setState(() => _cast = status);
+    // A paired TV that has gone on to the next episode keeps its own progress,
+    // and it reaches this phone by sync. What it reports is not about the
+    // episode that is open here.
+    final key = status.contentKey;
+    if (key != null && key != _current.contentKey) return;
 
     // The receiver is authoritative while it plays, so progress comes from it.
     // Live has no meaningful position, and a zero duration means it has not
@@ -2396,12 +2405,60 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // the TV was switched off). Pick playback back up here at wherever it got
     // to, which is what the user expects to see when the TV goes away.
     if (wasCasting && !status.isCasting) {
-      final resumeAt = _cast.positionSeconds;
+      final sameItem = before.contentKey == null ||
+          before.contentKey == _current.contentKey;
+      final resumeAt = sameItem ? before.positionSeconds : 0;
       if (!_current.isLive && resumeAt > 0) {
         _userSeek(Duration(seconds: resumeAt));
       }
-      _player.play();
+      // Whoever stops a paired TV with its own remote is done watching. The
+      // phone in their pocket should not pick up the sound.
+      if (!before.viaDawn) _player.play();
     }
+  }
+
+  // --- For a paired phone (see RemotePlayback) --------------------------------
+
+  @override
+  RemoteStatus get remoteStatus => RemoteStatus(
+        title: _current.title,
+        subtitle: _current.subtitle,
+        contentKey: _current.contentKey,
+        playing: _playing,
+        buffering: _error == null && (_buffering || _reconnecting),
+        live: _current.isLive,
+        positionSeconds: _position.inSeconds,
+        durationSeconds: _duration.inSeconds,
+      );
+
+  @override
+  void remotePlay() {
+    if (!mounted) return;
+    _player.play();
+    _wake();
+  }
+
+  @override
+  void remotePause() {
+    if (!mounted) return;
+    _player.pause();
+    _wake();
+  }
+
+  @override
+  void remoteSeek(Duration position) {
+    if (!mounted || _current.isLive) return;
+    _userSeek(position);
+    _wake();
+  }
+
+  @override
+  void remoteStop() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    // The audio or episodes panel may be open on top.
+    Navigator.of(context).popUntil((r) => r == route);
+    context.pop();
   }
 
   /// Hand the current stream to a Chromecast (Android) or AirPlay (iPhone).
@@ -2422,13 +2479,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     final cast = ref.read(castServiceProvider);
     // Decided in one place, because "can this be cast?" is entirely a question
-    // about the container — see castTargetFor. What neither kind of device
-    // can play is refused before anyone is asked to pick one.
+    // about the container — see castTargetFor. The picker turns off what
+    // cannot play it; a paired television always can.
     final target = castTargetFor(_current.streamRef, url);
-    if (!target.canCast) {
-      _toast(target.refusal!);
-      return;
-    }
+    final airTarget = castTargetFor(_current.streamRef, url, airPlay: true);
 
     // Save where we are before handing over, so nothing is lost if the cast
     // fails, and pause here — two copies playing at once is the classic bug.
@@ -2436,7 +2490,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     await _player.pause();
     if (!mounted) return;
 
-    final picked = await showCastPicker(context);
+    final picked = await showCastPicker(context,
+        chromecastRefusal: target.refusal, airPlayRefusal: airTarget.refusal);
     if (!mounted) return;
     if (picked == null) {
       // Backed out — carry on watching here.
@@ -2444,12 +2499,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
 
+    // A paired television gets the whole queue, so it carries on with the next
+    // episode by itself.
+    if (picked.kind == CastKind.dawnTv) {
+      try {
+        await cast.playOn(
+          picked.tv!,
+          PlayerRequest(
+            queue: _zappedItem != null ? [_current] : widget.request.queue,
+            startIndex: _zappedItem != null ? 0 : _index,
+            resumeFromSeconds: _current.isLive ? null : _position.inSeconds,
+          ),
+        );
+      } on LinkException catch (e) {
+        if (!mounted) return;
+        _toast('$e');
+        await _player.play();
+      }
+      return;
+    }
+
     // AirPlay (iPhone): Apple's own list chooses the device, and choosing one
     // starts the stream on it. The status stream then shows the casting view,
     // exactly as for a Chromecast.
-    if (picked == CastPick.airPlay) {
-      final airTarget =
-          castTargetFor(_current.streamRef, url, airPlay: true);
+    if (picked.kind == CastKind.airPlay) {
       if (!airTarget.canCast) {
         _toast(airTarget.refusal!);
         await _player.play();
@@ -2467,6 +2540,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
       // Closed without choosing a device — carry on watching here.
       if (mounted && !started && !_cast.isCasting) await _player.play();
+      return;
+    }
+
+    if (!target.canCast) {
+      _toast(target.refusal!);
+      await _player.play();
       return;
     }
 
@@ -2890,7 +2969,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 style: AppTypography.title,
               ),
               const SizedBox(height: 6),
-              Text(_current.title,
+              Text(_cast.title ?? _current.title,
                   textAlign: TextAlign.center,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,

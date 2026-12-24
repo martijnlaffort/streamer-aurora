@@ -4,6 +4,8 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -29,6 +31,7 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "isTelevision" -> result.success(isTelevision())
+                "deviceName" -> result.success(deviceName())
                 else -> result.notImplemented()
             }
         }
@@ -58,13 +61,24 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    /** The name its owner gave this device, else its model: "Living Room TV". */
+    private fun deviceName(): String =
+        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+            ?.takeIf { it.isNotBlank() }
+            ?: Build.MODEL
+
     private fun isTelevision(): Boolean {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
             return true
         }
-        // Some leanback devices report a normal ui mode; the system feature is a
-        // second opinion rather than a replacement.
-        return packageManager.hasSystemFeature("android.software.leanback")
+        // Some leanback devices report a normal ui mode; the system features are
+        // a second opinion rather than a replacement. Cheap Android boxes claim
+        // none of the television ones, but they have no touch screen, and the
+        // phone layout cannot be operated with their remote at all.
+        return packageManager.hasSystemFeature("android.software.leanback") ||
+            packageManager.hasSystemFeature("amazon.hardware.fire_tv") ||
+            !packageManager.hasSystemFeature("android.hardware.touchscreen") &&
+            !packageManager.hasSystemFeature("android.hardware.faketouch")
     }
 }

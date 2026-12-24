@@ -39,6 +39,7 @@ dependencies:
   linked_scroll_controller: ^0.2.0 # synced horizontal scroll in the EPG grid
 
   # Models
+  cryptography: ^2.7.0 # the encrypted link between paired devices
   crypto: ^3.0.6 # stable account ids (sha256 of the playlist identity)
   equatable: ^2.1.0
   meta: ^1.18.0 # @visibleForTesting in flutter-free data layer

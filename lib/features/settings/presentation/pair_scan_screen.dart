@@ -3,9 +3,9 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../../core/theme/app_colors.dart';
 
-/// What a pairing QR carries: the code, and where on the local network the
-/// television is listening.
-typedef PairScan = ({String code, String? host, int? port});
+/// What a pairing QR carries: the code, where on the local network the
+/// television is listening, and the key to recognise it by.
+typedef PairScan = ({String code, String? host, int? port, String? key});
 
 /// Reads the television's pairing QR with the phone's camera.
 ///
@@ -25,11 +25,17 @@ class PairScanScreen extends StatefulWidget {
     required String code,
     required String host,
     required int port,
+    String? key,
   }) =>
       Uri(
         scheme: 'dawnplayer',
         host: 'pair',
-        queryParameters: {'code': code, 'host': host, 'port': '$port'},
+        queryParameters: {
+          'code': code,
+          'host': host,
+          'port': '$port',
+          'key': ?key,
+        },
       ).toString();
 
   /// Parses a scanned value: our URI, or a bare code someone printed.
@@ -45,11 +51,12 @@ class PairScanScreen extends StatefulWidget {
         code: code,
         host: (host?.isEmpty ?? true) ? null : host,
         port: port,
+        key: uri.queryParameters['key'],
       );
     }
     final bare = RegExp(r'^[A-Za-z0-9]{4,12}$');
     if (bare.hasMatch(text)) {
-      return (code: text.toUpperCase(), host: null, port: null);
+      return (code: text.toUpperCase(), host: null, port: null, key: null);
     }
     return null;
   }

@@ -23,8 +23,6 @@ const _server = String.fromEnvironment('DAWN_CHECK_SERVER',
     defaultValue: 'http://10.0.2.2:8082');
 const _tv = bool.fromEnvironment('DAWN_FORCE_TV');
 
-late WidgetTester _tester;
-
 /// Lets the app run for [seconds] of real time. Not `tester.pump`, which waits
 /// for a frame and so forever once the app is behind a system dialog.
 Future<void> wait(num seconds) =>
@@ -72,7 +70,6 @@ void main() {
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets('walk', (tester) async {
-    _tester = tester;
     // A failed poster download is not what this run is about.
     final previous = FlutterError.onError;
     FlutterError.onError = (details) {

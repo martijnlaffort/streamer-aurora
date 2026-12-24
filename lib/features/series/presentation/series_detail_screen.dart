@@ -41,12 +41,13 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
   String _episodeKey(String accountId, Episode e) => contentKeyFor(
       accountId: accountId, type: StreamType.episode, id: e.id);
 
-  Future<void> _play(
+  /// The whole series as a queue, starting at one episode.
+  PlayerRequest _request(
     SeriesDetail detail,
     String accountId,
     int episodeIndex, {
     int? resumeFrom,
-  }) async {
+  }) {
     final queue = [
       for (final e in detail.episodes)
         PlayerItem(
@@ -72,12 +73,22 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
           durationSeconds: e.durationSeconds,
         ),
     ];
+    return PlayerRequest(
+      queue: queue,
+      startIndex: episodeIndex,
+      resumeFromSeconds: resumeFrom,
+    );
+  }
+
+  Future<void> _play(
+    SeriesDetail detail,
+    String accountId,
+    int episodeIndex, {
+    int? resumeFrom,
+  }) async {
     await context.push('/player',
-        extra: PlayerRequest(
-          queue: queue,
-          startIndex: episodeIndex,
-          resumeFromSeconds: resumeFrom,
-        ));
+        extra: _request(detail, accountId, episodeIndex,
+            resumeFrom: resumeFrom));
     ref.invalidate(seriesProgressProvider(widget.seriesId));
     ref.invalidate(progressProvider);
     ref.invalidate(homeDataProvider);
@@ -268,6 +279,11 @@ class _SeriesDetailScreenState extends ConsumerState<SeriesDetailScreen> {
                             ),
                             positionSeconds:
                                 resume ? nextProgress!.positionSeconds : 0,
+                            request: () => _request(
+                                detail, account.id, nextIndex,
+                                resumeFrom: resume
+                                    ? nextProgress!.positionSeconds
+                                    : null),
                           ),
                       ],
                     ),

@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:dawnplayer/data/db/app_database.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 

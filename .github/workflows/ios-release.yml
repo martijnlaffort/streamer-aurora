@@ -35,7 +35,9 @@ on:
 
 jobs:
   release:
-    runs-on: macos-latest
+    # Xcode 27: from April 2027 App Store Connect takes nothing older. Needs
+    # Flutter 3.44.8 or newer.
+    runs-on: xcode-27
     timeout-minutes: 60
 
     steps:

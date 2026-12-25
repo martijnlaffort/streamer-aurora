@@ -9,7 +9,8 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    # The same as ios-release.yml.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 

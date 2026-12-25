@@ -53,8 +53,20 @@ void _marker(String text) {
   print('DAWN_$text');
 }
 
+/// Where the pictures end up, when the app can look there itself: a simulator
+/// shares its disk with the machine it runs on.
+const _shots = String.fromEnvironment('DAWN_SHOTS');
+
 Future<void> shot(String name) async {
   _marker('SHOT:$name');
+  // A simulator's picture can take longer than the steps after it, and then
+  // shows one of those.
+  if (_shots.isNotEmpty) {
+    for (var i = 0; i < 120 && !File('$_shots/$name.done').existsSync(); i++) {
+      await wait(0.5);
+    }
+    return;
+  }
   await wait(3);
 }
 

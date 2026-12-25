@@ -74,6 +74,7 @@ walk() {
     --reporter expanded \
     --dart-define=DAWN_CHECK_SERVER="$SERVER" \
     --dart-define=DAWN_SW_DECODE=true \
+    --dart-define=DAWN_SHOTS="$([ "$WHERE" = ios ] && echo "$OUT")" \
     --dart-define=DAWN_FORCE_TV="$([ "$SHAPE" = tv ] && echo true || echo false)" \
     2>&1 | tee /tmp/walk.log | "$HERE/watch.sh" "$WHERE" "$OUT"
   grep -q "DAWN_LOG:0 problems" /tmp/walk.log

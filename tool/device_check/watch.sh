@@ -17,6 +17,7 @@ while IFS= read -r line; do
         adb exec-out screencap -p < /dev/null > "$file"
       elif [ "$WHERE" = ios ]; then
         xcrun simctl io "$DAWN_SIMULATOR" screenshot "$file" < /dev/null 2> /dev/null
+        touch "${file%.png}.done"
       else
         import -window root "$file" < /dev/null
       fi ;;

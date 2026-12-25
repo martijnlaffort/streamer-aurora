@@ -1,0 +1,100 @@
+name: iPhone check
+
+# Builds the iPhone app with the Xcode that App Store Connect asks for from
+# April 2027, and walks through it on a simulator with that same iOS. Nothing
+# is signed, uploaded to Apple or released.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [improve/tv-sync-search]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # What a release does, up to signing.
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+      - run: xcodebuild -version && xcodebuild -showsdks | grep -i ios
+      # The release uploads with it, and it has moved between Xcodes before.
+      - name: The upload tool is there
+        run: xcrun --find altool && xcrun altool --help 2>&1 | grep -E -- '--(upload|validate)-app' | head -4
+      - run: bash tool/patch_ios.sh
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Built with the iOS 27 SDK
+        run: |
+          plutil -p build/ios/iphoneos/Runner.app/Info.plist \
+            | grep -E 'DTSDKName|DTXcode"|DTPlatformVersion|MinimumOSVersion|CFBundleShortVersion'
+          plutil -extract DTSDKName raw build/ios/iphoneos/Runner.app/Info.plist | grep -q '^iphoneos27'
+
+  walk:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+      # The scripts were written for Linux. Only these three differ enough to
+      # matter, and only the scripts get them: Xcode's own expect Apple's.
+      - name: Tools for the test server
+        run: |
+          brew install --quiet coreutils ffmpeg php > /tmp/brew.log 2>&1 || { tail -40 /tmp/brew.log; exit 1; }
+          mkdir -p /tmp/gnu
+          for t in date base64 timeout; do ln -s "$(brew --prefix coreutils)/libexec/gnubin/$t" /tmp/gnu/$t; done
+      - name: Test media and mock server
+        env:
+          MOCK_MEDIA_BASE: http://127.0.0.1:8083
+        run: PATH="/tmp/gnu:$PATH" tool/device_check/serve.sh
+      - run: bash tool/patch_ios.sh
+      - run: flutter pub get
+      - name: Boot an iPhone
+        run: |
+          xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          found = []
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              for d in devices:
+                  if m and re.fullmatch(r"iPhone \d+( Pro)?", d["name"]):
+                      found.append(((int(m[1]), int(m[2])), d["name"], d["udid"]))
+          best = max(found)
+          print("Using", best, file=sys.stderr)
+          assert best[0][0] >= 27, "no iOS 27 simulator here"
+          print(best[2])' > /tmp/udid
+          echo "DAWN_SIMULATOR=$(cat /tmp/udid)" >> "$GITHUB_ENV"
+          xcrun simctl boot "$(cat /tmp/udid)"
+          xcrun simctl bootstatus "$(cat /tmp/udid)" -b | tail -2
+      - name: Build once, so the walk is not waiting for Xcode
+        run: flutter build ios --simulator --debug
+      - name: Walk through the app
+        run: PATH="/tmp/gnu:$PATH" tool/device_check/run.sh phone ios /tmp/shots
+      - name: What the simulator says
+        if: failure()
+        run: |
+          xcrun simctl spawn "$DAWN_SIMULATOR" log show --last 15m --style compact \
+            --predicate 'process == "Runner" AND messageType >= 16' 2>/dev/null | cut -c1-300 | tail -60
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/Runner* 2>/dev/null | head -2); do
+            echo "== $f"; head -c 6000 "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-iphone
+          path: /tmp/shots

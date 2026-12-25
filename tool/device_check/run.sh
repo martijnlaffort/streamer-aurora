@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs the walk through the app.
 #
-# Usage: tool/device_check/run.sh phone|tv|laptop android|linux <out dir>
+# Usage: tool/device_check/run.sh phone|tv|laptop android|linux|ios <out dir>
 #
 # On Android it uses the emulator that is already booted. On Linux it needs a
-# display, and shows what the emulators cannot: the video picture.
+# display, and shows what the emulators cannot: the video picture. On iOS it
+# uses the booted simulator whose id is in DAWN_SIMULATOR.
 set -uo pipefail
 SHAPE="$1"; WHERE="$2"; OUT="$3"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -38,6 +39,9 @@ if [ "$WHERE" = android ]; then
   # the app's line can be lost among everything else.
   adb logcat -G 16M; adb logcat -c
   (adb logcat -v time > /tmp/logcat.txt 2>&1 &)
+elif [ "$WHERE" = ios ]; then
+  DEVICE="$DAWN_SIMULATOR"
+  SERVER=http://127.0.0.1:8082
 else
   DEVICE=linux
   SERVER=http://127.0.0.1:8082
@@ -49,6 +53,9 @@ walk() {
     sleep "$([ "$WHERE" = android ] && echo 240 || echo 480)"
     [ -e "$OUT/01-first-run.png" ] && exit
     echo "The app did not report in; what the device says:"
+    if [ "$WHERE" = ios ]; then
+      xcrun simctl io "$DEVICE" screenshot "$OUT/00-not-started.png" 2> /dev/null
+    fi
     if [ "$WHERE" = android ]; then
       adb exec-out screencap -p > "$OUT/00-not-started.png"
       pid="$(adb shell pidof com.dawnplayer.player)"

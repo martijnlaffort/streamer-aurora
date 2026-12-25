@@ -10,6 +10,8 @@ on:
   workflow_dispatch:
   push:
     branches: [improve/tv-sync-search]
+    # Nothing here is built by these.
+    paths-ignore: ['.github/workflows/i*.yml', 'ios/**']
 
 permissions:
   contents: read

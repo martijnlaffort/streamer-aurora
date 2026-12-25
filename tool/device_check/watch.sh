@@ -2,7 +2,7 @@
 # The hands and eyes of integration_test/device_walk_test.dart: reads the
 # test's output, presses the keys it asks for and takes the screenshots.
 #
-# Usage: flutter test ... | tool/device_check/watch.sh android|linux <out dir>
+# Usage: flutter test ... | tool/device_check/watch.sh android|linux|ios <out dir>
 set -uo pipefail
 WHERE="$1"; OUT="$2"
 mkdir -p "$OUT"
@@ -15,6 +15,8 @@ while IFS= read -r line; do
       file="$OUT/${line##*DAWN_SHOT:}.png"
       if [ "$WHERE" = android ]; then
         adb exec-out screencap -p < /dev/null > "$file"
+      elif [ "$WHERE" = ios ]; then
+        xcrun simctl io "$DAWN_SIMULATOR" screenshot "$file" < /dev/null 2> /dev/null
       else
         import -window root "$file" < /dev/null
       fi ;;

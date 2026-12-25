@@ -64,6 +64,14 @@ dev_dependencies:
   build_runner: '>=2.13.0 <2.15.2'
   flutter_launcher_icons: ^0.14.4 # generates the app icon; run: dart run flutter_launcher_icons
 
+# The same libraries media_kit plays with, in the build that can also read
+# Blu-ray subtitles. See the README in each.
+dependency_overrides:
+  media_kit_libs_android_video:
+    path: packages/media_kit_libs_android_video
+  media_kit_libs_ios_video:
+    path: packages/media_kit_libs_ios_video
+
 # App icon generation (source: assets/icon/dawn_icon.png).
 flutter_launcher_icons:
   image_path: "assets/icon/dawn_icon.png"

@@ -74,6 +74,12 @@ walk() {
     2>&1 | tee /tmp/walk.log | "$HERE/watch.sh" "$WHERE" "$OUT"
   grep -q "DAWN_LOG:0 problems" /tmp/walk.log
   STATUS=$?
+  # The walk turns on a subtitle that is made of pictures. Without a decoder
+  # the player drops it again and only says so here.
+  if grep -a "Could not find subtitle decoder" /tmp/walk.log; then
+    echo "The Blu-ray subtitle cannot be shown"
+    STATUS=1
+  fi
   kill "$guard" 2> /dev/null
 }
 

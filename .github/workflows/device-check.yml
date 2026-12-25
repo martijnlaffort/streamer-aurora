@@ -84,7 +84,7 @@ jobs:
           ram-size: 4096M
           disk-size: 6G
           disable-animations: true
-          emulator-options: -no-window -gpu ${{ matrix.shape == 'phone' && 'swangle_indirect' || 'swiftshader_indirect' }} -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: tool/device_check/run.sh ${{ matrix.shape }} android /tmp/shots
       - uses: actions/upload-artifact@v4
         if: always()

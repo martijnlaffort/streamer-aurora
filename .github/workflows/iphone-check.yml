@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
   push:
     branches: [improve/tv-sync-search]
+    # Nothing here is built by these.
+    paths-ignore: ['.github/workflows/device-check.yml', 'android/**', 'packages/media_kit_libs_android_video/**']
 
 permissions:
   contents: read

@@ -20,9 +20,6 @@ if [ "$WHERE" = android ]; then
   adb shell settings put secure immersive_mode_confirmations confirmed
   adb shell svc power stayon true
   adb shell input keyevent KEYCODE_WAKEUP
-  # A television never leaves "remote" mode; this image starts in touch mode,
-  # and Android swallows the first arrow that ends it.
-  [ "$SHAPE" = tv ] && adb shell input keyevent KEYCODE_DPAD_UP
   # The image's own launcher is often "not responding" for a while, and that
   # message would take the remote's key presses.
   adb shell settings put global hide_error_dialogs 1
@@ -35,6 +32,13 @@ if [ "$WHERE" = android ]; then
     sleep 10
   done
   adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
+  # A television never leaves "remote" mode; this image starts in touch mode,
+  # and Android swallows the first arrow that ends it. Not before now: a busy
+  # system loses it.
+  if [ "$SHAPE" = tv ]; then
+    adb shell input keyevent KEYCODE_DPAD_UP; sleep 2
+    adb shell input keyevent KEYCODE_DPAD_DOWN; sleep 2
+  fi
   # Flutter finds a freshly started app through logcat, and right after boot
   # the app's line can be lost among everything else.
   adb logcat -G 16M; adb logcat -c

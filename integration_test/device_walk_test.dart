@@ -14,7 +14,7 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:dawnplayer/app.dart';
 import 'package:dawnplayer/core/router/app_router.dart';

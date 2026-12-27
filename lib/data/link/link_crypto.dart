@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -58,10 +59,19 @@ abstract final class LinkCrypto {
   /// Encrypts [message] as JSON. [context] is not secret and not sent; opening
   /// needs the same one, which is what keeps a recorded message from being
   /// replayed as something else (an answer as a request, say).
-  static Future<String> seal(
-      Object? message, List<int> key, String context) async {
+  static Future<String> seal(Object? message, List<int> key, String context) =>
+      _seal(utf8.encode(jsonEncode(message)), key, context);
+
+  /// [seal] for something large that is kept rather than sent once: a watch
+  /// history is mostly the same few words, and packs to a fraction.
+  static Future<String> sealPacked(
+          Object? message, List<int> key, String context) =>
+      _seal(gzip.encode(utf8.encode(jsonEncode(message))), key, context);
+
+  static Future<String> _seal(
+      List<int> bytes, List<int> key, String context) async {
     final box = await _cipher.encrypt(
-      utf8.encode(jsonEncode(message)),
+      bytes,
       secretKey: SecretKey(key),
       aad: utf8.encode(context),
     );
@@ -72,18 +82,40 @@ abstract final class LinkCrypto {
   /// and context, or was altered.
   static Future<Object?> open(
       String sealed, List<int> key, String context) async {
+    final clear = await _open(sealed, key, context);
+    try {
+      return clear == null ? null : jsonDecode(utf8.decode(clear));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// The reverse of [sealPacked].
+  static Future<Object?> openPacked(
+      String sealed, List<int> key, String context) async {
+    final packed = await _open(sealed, key, context);
+    try {
+      return packed == null
+          ? null
+          : jsonDecode(utf8.decode(gzip.decode(packed)));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Future<List<int>?> _open(
+      String sealed, List<int> key, String context) async {
     try {
       final box = SecretBox.fromConcatenation(
         base64Decode(sealed),
         nonceLength: _nonceLength,
         macLength: _macLength,
       );
-      final clear = await _cipher.decrypt(
+      return await _cipher.decrypt(
         box,
         secretKey: SecretKey(key),
         aad: utf8.encode(context),
       );
-      return jsonDecode(utf8.decode(clear));
     } on SecretBoxAuthenticationError {
       return null;
     } on FormatException {

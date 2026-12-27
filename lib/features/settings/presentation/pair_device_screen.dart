@@ -10,11 +10,13 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../core/widgets/focus_highlight.dart';
+import '../../../data/cloud/cloud_providers.dart';
 import '../../../data/link/link_providers.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sync/lan_pairing.dart';
 import '../../../data/sync/sync_providers.dart';
+import '../../../data/sync/sync_trigger.dart';
 import 'pair_scan_screen.dart';
 
 /// The receiving side of pairing — normally the TV.
@@ -139,6 +141,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     await ref
         .read(linkServiceProvider)
         .addPeer(phone.copyWith(lastSyncAt: DateTime.now().toUtc()));
+    await ref.read(cloudSyncProvider).adopt(payload.cloud);
     final sync = payload.sync;
     if (sync != null && (sync.token?.isNotEmpty ?? false)) {
       await ref.read(syncConfigStoreProvider).save(sync);
@@ -159,6 +162,7 @@ class _PairDeviceScreenState extends ConsumerState<PairDeviceScreen> {
     // Watching has something to show. Left to the app: it can take a moment,
     // and this screen may be closed before it is done.
     ref.read(linkServiceProvider).announce(merged);
+    ref.read(syncTriggerProvider).ping();
   }
 
   @override

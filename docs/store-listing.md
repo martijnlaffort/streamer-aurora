@@ -139,8 +139,8 @@ No account, no sign-up, no analytics, no advertising, no tracking. Credentials l
 device's secure credential store, your watch history stays on the device, and streams travel
 directly from your source to you. There is no server of ours in the path.
 
-Optionally, sync your history and preferences between your own devices through a server you run
-yourself. Off by default.
+Pair a second device and your history, My List and settings stay the same on both, also when one
+of them is off. Encrypted with a key that only your devices have, so nobody else can read it.
 
 WHAT YOU NEED
 
@@ -170,7 +170,7 @@ certified by TMDB.
 
 ### 3.3 Data safety form
 
-The honest answers, which are unusually simple because the app has no backend of ours.
+The honest answers, which are unusually simple because we can read nothing the app sends.
 
 **Does your app collect or share any of the required user data types?** → **No.**
 
@@ -178,6 +178,11 @@ Play's definitions make that answer correct rather than optimistic: "collect" me
 the device *to you or a third party you engage*. The app has no such transmission. Credentials go
 only to the user's own provider to authenticate; the optional sync target is a server the user
 supplies. Neither is a party the developer engages.
+
+Since paired devices also sync through our own server (`VaultController` in aurora-sync), the answer
+rests on Play's exemption for end-to-end encryption: data that nobody but the sender and recipient
+can read, the developer included, "does not need to be disclosed" as collected. That holds only
+while the key stays on the devices. Anything readable added to that server changes this answer.
 
 Then:
 

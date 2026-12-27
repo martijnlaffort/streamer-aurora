@@ -6,6 +6,7 @@ import 'dart:typed_data' show BytesBuilder;
 import 'package:flutter/foundation.dart';
 
 import '../../features/player/player_request.dart';
+import '../cloud/cloud_sync.dart';
 import '../sources/playlist_source.dart' show SourceException;
 import '../sync/lan_pairing.dart' show localNetworkAddresses;
 import '../sync/sync_service.dart' show SyncResult;
@@ -60,14 +61,15 @@ class LinkException implements Exception {
 /// and one encrypted answer (see [LinkCrypto]), so there is no connection to
 /// keep alive or to lose, and nothing works without having been paired.
 ///
-/// The limits of having no server in between: the two only exchange anything
-/// while Dawn Player is running on both, on the same network.
+/// Only while Dawn Player is running on both, on the same network. For the rest
+/// of the time there is [CloudSync], whose secret the two tell each other here.
 class LinkService {
   LinkService({
     required this._store,
     required this._state,
     required this._playback,
     this.onPlay,
+    this._cloud,
     DateTime Function()? clock,
     Future<List<String>> Function()? localPrefixes,
     this.connectTimeout = const Duration(milliseconds: 1500),
@@ -78,6 +80,7 @@ class LinkService {
   final LinkStore _store;
   final SharedState _state;
   final RemotePlayback _playback;
+  final CloudSync? _cloud;
 
   /// Opens the player with what a phone sent. Null on a device that cannot.
   Future<void> Function(PlayerRequest request)? onPlay;
@@ -110,9 +113,12 @@ class LinkService {
     _peersChanged.add(null);
   }
 
+  /// Ends a pairing. The other device can then no longer reach this one, nor
+  /// what the remaining devices leave on the server.
   Future<void> removePeer(String id) async {
     await _store.removePeer(id);
     _peersChanged.add(null);
+    await _cloud?.forget(others: (await _store.peers()).isNotEmpty);
   }
 
   Future<void> dispose() async {
@@ -260,9 +266,11 @@ class LinkService {
       LinkPeer peer, Map<String, dynamic> message) async {
     switch (message['do']) {
       case 'compare':
+        await _cloud?.adopt(message['cloud']);
         return {
           'now': _clock().millisecondsSinceEpoch,
           'digest': SharedState.digest(await _state.collect()),
+          'cloud': ?await _cloud?.share(),
         };
       case 'sync':
         final incoming = (message['state'] as Map).cast<String, dynamic>();
@@ -319,7 +327,11 @@ class LinkService {
   }
 
   Future<SyncResult> syncWith(LinkPeer peer) async {
-    final compared = await ask(peer, {'do': 'compare'});
+    final compared = await ask(peer, {
+      'do': 'compare',
+      'cloud': ?await _cloud?.share(),
+    });
+    await _cloud?.adopt(compared['cloud']);
     final theirs = (compared['digest'] as Map?) ?? const {};
     final state = await _state.collect();
     final ours = SharedState.digest(state);

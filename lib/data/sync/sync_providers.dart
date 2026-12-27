@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/models/models.dart';
+import '../cloud/cloud_providers.dart';
 import '../link/link_providers.dart';
 import '../providers.dart';
 import 'http_sync_backends.dart';
@@ -67,19 +68,41 @@ final savePreferencesProvider =
           ref.read(syncTriggerProvider).ping();
         });
 
-/// Brings this device up to date with the devices it is paired with, and with
-/// the viewer's own sync server for the few who run one. Null when there is
-/// neither. The single entry point for every automatic trigger (launch, resume,
-/// background, after a change, periodic — see the app-level coordinator).
+/// Brings this device up to date with everything there is to sync with. Null
+/// when there is nothing. The single entry point for every automatic trigger
+/// (launch, resume, background, after a change, periodic — see the app-level
+/// coordinator, which takes the two halves one at a time).
 Future<SyncResult?> runSync(WidgetRef ref) async {
-  final server = await ref.read(syncServiceProvider.future);
+  final away = await syncWithServers(ref);
+  final home = await syncWithPaired(ref);
+  return away == null ? home : (home == null ? away : away.combine(home));
+}
+
+/// The half that works wherever this device is: what paired devices left on the
+/// server for each other, and the viewer's own sync server for the few who run
+/// one.
+Future<SyncResult?> syncWithServers(WidgetRef ref) async {
+  final cloud = ref.read(cloudSyncProvider);
+  // Devices paired by a version that did not have this yet. The side that
+  // calls starts it, and tells the other when they meet.
+  if ((await ref.read(linkServiceProvider).peers()).any((p) => p.canCall)) {
+    await cloud.ensure();
+  }
+  var result = await cloud.sync();
+  final own = await ref.read(syncServiceProvider.future);
+  if (own != null) {
+    final reconciled = await own.reconcile();
+    result = result == null ? reconciled : result.combine(reconciled);
+  }
+  return result == null ? null : applySyncResult(ref, result);
+}
+
+/// The half that needs the other device to be on, in the same house. Takes a
+/// while when it is not: it has to be looked for.
+Future<SyncResult?> syncWithPaired(WidgetRef ref) async {
   final link = ref.read(linkServiceProvider);
-  final paired = (await link.peers()).any((p) => p.canCall);
-  if (server == null && !paired) return null;
-  var result = const SyncResult();
-  if (server != null) result = await server.reconcile();
-  if (paired) result = result.combine(await link.syncAll());
-  return applySyncResult(ref, result);
+  if (!(await link.peers()).any((p) => p.canCall)) return null;
+  return applySyncResult(ref, await link.syncAll());
 }
 
 /// Makes the app show what a sync changed. Refreshes data-layer providers whose

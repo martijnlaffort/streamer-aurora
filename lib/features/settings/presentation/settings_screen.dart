@@ -9,6 +9,8 @@ import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../core/widgets/tv_initial_focus.dart';
+import '../../../data/cloud/cloud_providers.dart';
+import '../../../data/cloud/cloud_store.dart' show CloudState;
 import '../../../data/db/app_database.dart' show CatalogKind;
 import '../../../data/link/link_providers.dart';
 import '../../../data/link/link_store.dart';
@@ -17,6 +19,7 @@ import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sources/tmdb_source.dart';
 import '../../../data/sync/sync_providers.dart';
+import '../../../data/sync/sync_trigger.dart';
 import '../../../data/updates/update_service.dart';
 import '../../../domain/models/models.dart';
 import '../../home/home_providers.dart';
@@ -793,6 +796,7 @@ class SettingsSectionScreen extends ConsumerWidget {
   List<Widget> _devices(BuildContext context, WidgetRef ref) {
     final syncOn = ref.watch(syncConfigProvider).value?.isConfigured ?? false;
     final peers = ref.watch(linkPeersProvider).value ?? const <LinkPeer>[];
+    final cloud = ref.watch(cloudStateProvider).value;
     return [
       if (peers.isNotEmpty) ...[
         const _SectionLabel('Paired'),
@@ -808,11 +812,23 @@ class SettingsSectionScreen extends ConsumerWidget {
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: Text(
             'Playlists, watch progress, My List and languages stay the same '
-            'on paired devices. They update each other whenever Dawn Player '
-            'is open on both, on the same Wi-Fi.',
+            'on paired devices.',
             style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
         ),
+        if (cloud != null)
+          SwitchListTile(
+            secondary: const Icon(Icons.cloud_sync_outlined),
+            title: const Text('Sync when a device is off'),
+            subtitle: Text(_cloudSummary(cloud), style: _secondary),
+            value: !cloud.declined,
+            activeThumbColor: AppColors.accent,
+            onChanged: (on) async {
+              final sync = ref.read(cloudSyncProvider);
+              await (on ? sync.turnOn() : sync.turnOff());
+              ref.read(syncTriggerProvider).ping();
+            },
+          ),
         const _SectionLabel('Add a device'),
       ],
       // Both directions exist on every device, but the one that matches what
@@ -858,6 +874,18 @@ class SettingsSectionScreen extends ConsumerWidget {
         onTap: () => context.push('/settings/sync'),
       ),
     ];
+  }
+
+  static String _cloudSummary(CloudState cloud) {
+    if (cloud.declined) {
+      return 'Off. Paired devices only update each other while Dawn Player is '
+          'open on both, on the same Wi-Fi';
+    }
+    const how = 'Encrypted, so only your own devices can read it';
+    // Just paired, or moving to a new place after unpairing a device.
+    return cloud.lastSyncAt == null
+        ? how
+        : '${_lastSynced(cloud.lastSyncAt)}. $how';
   }
 
   static String _lastSynced(DateTime? at) {

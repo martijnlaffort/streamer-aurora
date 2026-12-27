@@ -32,7 +32,7 @@ This build no longer sets NSAllowsArbitraryLoads. It sets only NSAllowsLocalNetw
 
 PRIVACY
 
-No account, no analytics, no advertising, no tracking and no crash reporting. Watch history and settings stay on the device. Optional sync is available only to a server the user runs themselves; it is off by default. Privacy policy: https://dawnplayer.com/privacy.html
+No account, no analytics, no advertising, no tracking and no crash reporting. Watch history and settings stay on the device. If the user pairs two of their own devices, those keep each other the same: directly over the home network and, when one of them is off, through our sync server. What passes through that server is encrypted on the device with a key only the paired devices have, so we cannot read it, and it carries no account, name or identifier of the user. It can be turned off and erased in Settings > Devices & sync. Users who run a sync server of their own can use that as well; it is off by default. Privacy policy: https://dawnplayer.com/privacy.html
 
 CONTENT AND RIGHTS
 

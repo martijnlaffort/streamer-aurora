@@ -18,6 +18,7 @@ import 'dart:io' show File, Platform;
 
 import 'package:dawnplayer/app.dart';
 import 'package:dawnplayer/core/router/app_router.dart';
+import 'package:dawnplayer/data/cloud/cloud_providers.dart';
 import 'package:dawnplayer/data/link/link_providers.dart';
 import 'package:dawnplayer/data/link/link_store.dart';
 import 'package:dawnplayer/data/link/remote_playback.dart';
@@ -36,6 +37,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../test/helpers/fake_cloud.dart';
 import '../test/helpers/fake_device.dart';
 import '../test/helpers/test_support.dart';
 
@@ -205,13 +207,20 @@ void main() {
     };
 
     MediaKit.ensureInitialized();
+    // The sync server: the real one when asked to, otherwise a stand-in.
+    const real = String.fromEnvironment('DAWN_CLOUD_URL');
+    final cloud = real.isEmpty ? await FakeCloud.start() : null;
+    addTearDown(() => cloud?.close());
+    final cloudUrl = cloud?.url ?? real;
     final container = ProviderContainer(overrides: [
       // There is no keyring on a build machine's desktop.
       if (Platform.isLinux) ...[
         credentialStoreProvider.overrideWithValue(InMemoryCredentialStore()),
         linkStoreProvider.overrideWithValue(MemoryLinkStore('this-device')),
         syncConfigStoreProvider.overrideWithValue(_MemorySyncConfig()),
+        cloudStoreProvider.overrideWithValue(MemoryCloudStore()),
       ],
+      cloudUrlProvider.overrideWithValue(cloudUrl),
     ]);
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(
@@ -220,7 +229,7 @@ void main() {
     await shot('01-first-run');
 
     final other = FakeDevice(_tv ? 'the-phone' : 'the-tv',
-        clock: () => DateTime.now().toUtc());
+        clock: () => DateTime.now().toUtc(), cloudUrl: cloudUrl);
     addTearDown(other.dispose);
     try {
       await (_tv
@@ -262,6 +271,8 @@ Future<void> _walkTv(
   await phone.setPreferences(const Preferences(
       titleLanguage: 'EN', preferredSubtitleLang: 'nl'));
 
+  await phone.cloud!.ensure();
+
   // Pairing, from the first screen, with the remote.
   await press(['DPAD_CENTER']);
   await wait(4);
@@ -283,6 +294,7 @@ Future<void> _walkTv(
               deviceId: 'the-phone',
               deviceName: 'Test phone',
               state: await phone.state.collect(),
+              cloud: await phone.cloud!.share(),
             ),
           ));
   await phone.link.addPeer(tv);
@@ -360,11 +372,15 @@ Future<void> _walkTv(
   await wait(3);
   check(await phone.link.status(tv) == null, 'the phone can stop');
 
-  // And the TV's progress is on the phone.
-  await step('sync', phone.link.syncAll);
-  final progress = await phone.progress.get(_film(1005));
-  check((progress?.positionSeconds ?? 0) >= 150,
-      'the phone knows how far the TV got');
+  // And the TV's progress is on the phone, which asks nothing of the TV: this
+  // is what the TV left on the server by itself.
+  await until('the TV leaves its position on the server', () async {
+    await phone.cloud!.sync();
+    final progress = await phone.progress.get(_film(1005));
+    return (progress?.positionSeconds ?? 0) >= 150;
+  }, seconds: 40);
+  check(true, 'the phone knows how far the TV got');
+  await step('sync at home', phone.link.syncAll);
   router.go('/');
   await wait(4);
   await shot('14-home-again');
@@ -461,6 +477,7 @@ Future<void> _walkPhone(
   await tester.tap(find.text('Send to TV'));
   final result = await step('pair', () => received);
   await tv.state.merge(result.payload.state, pairing: true);
+  await tv.cloud!.adopt(result.payload.cloud);
   await tv.link.addPeer(result.phone);
   await host.close();
   await wait(4);
@@ -523,8 +540,43 @@ Future<void> _walkPhone(
   await wait(3);
   await shot('11-devices');
   check(shows('Living room TV'), 'the TV is listed in settings');
+  check(shows('Sync when a device is off'), 'and so is the sync server');
   router.pop();
   await wait(1);
   final peers = await container.read(linkStoreProvider).peers();
   check(peers.any((LinkPeer p) => p.lastSyncAt != null), 'it has synced');
+
+  // The phone goes in a pocket. A film is watched on the TV, and the TV is
+  // turned off. Then the phone is opened again.
+  router.go('/');
+  await wait(2);
+  final app = WidgetsBinding.instance;
+  for (final state in [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ]) {
+    app.handleAppLifecycleStateChanged(state);
+  }
+  await tv.progress.savePosition(
+      contentKey: _film(1015), positionSeconds: 123, durationSeconds: 240);
+  await step('the TV syncs', tv.cloud!.sync);
+  await tv.link.stopListening();
+  await wait(3);
+  for (final state in [
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    app.handleAppLifecycleStateChanged(state);
+  }
+  await until('the phone picks up what the TV played', () async {
+    final home = await container.read(homeDataProvider.future);
+    final first = home?.continueWatching.firstOrNull?.progress;
+    return first?.contentKey == _film(1015) && first?.positionSeconds == 123;
+  }, seconds: 40);
+  check(true, 'the phone knows, with the TV off');
+  await wait(2);
+  await shot('12-tv-is-off');
+  check(shows('Sintel'), 'and shows it');
 }

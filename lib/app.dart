@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/platform/television.dart';
 import 'core/router/app_router.dart';
+import 'data/cloud/cloud_providers.dart';
 import 'data/account_warmup.dart';
 import 'data/local/local_media_platform.dart';
 import 'data/local/playlist_files.dart';
@@ -45,7 +46,8 @@ class DawnPlayerApp extends ConsumerStatefulWidget {
 ///
 ///  - **launch** and **resume**: pull changes made on other devices;
 ///  - **background**: push what changed this session before foreground is lost
-///    (so stopping an episode and picking up another device Just Works);
+///    (so stopping an episode and picking up another device Just Works, also
+///    when this one is off by then);
 ///  - **on local change** (debounced): the responsive path — a saved position
 ///    or a toggled favourite reaches the other devices within seconds;
 ///  - **periodic** while foregrounded: a safety net for long sessions and for
@@ -241,16 +243,23 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
     _debounce?.cancel();
     _changedSince = null;
     try {
-      final result = await runSync(ref);
-      // Only rebuild the rails when the reconcile actually changed something.
-      // Doing it every cycle is what made the screen visibly refresh itself
-      // every couple of minutes; a sync that found nothing new must be
-      // completely invisible.
-      if (result != null && result.changedLocally && mounted) {
-        _showChanges(result);
+      // The server first, and shown at once: it answers right away, while a
+      // television that is off has to be looked for before giving up.
+      for (final step in [syncWithServers, syncWithPaired]) {
+        if (!mounted) return;
+        try {
+          final result = await step(ref);
+          // Only rebuild the rails when the reconcile actually changed
+          // something. Doing it every cycle is what made the screen visibly
+          // refresh itself every couple of minutes; a sync that found nothing
+          // new must be completely invisible.
+          if (result != null && result.changedLocally && mounted) {
+            _showChanges(result);
+          }
+        } on Object catch (e) {
+          debugPrint('[dawn] sync failed: $e');
+        }
       }
-    } on Object catch (e) {
-      debugPrint('[dawn] sync failed: $e');
     } finally {
       _syncing = false;
       if (_syncAgain && mounted) {
@@ -283,6 +292,11 @@ class _DawnPlayerAppState extends ConsumerState<DawnPlayerApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed ||
         state == AppLifecycleState.paused) {
+      // Leaving, there may be only a moment before the system stops the app.
+      // A sync that is busy looking for the other device must not use it up.
+      if (state == AppLifecycleState.paused && _syncing) {
+        unawaited(ref.read(cloudSyncProvider).sync());
+      }
       _sync();
     }
   }

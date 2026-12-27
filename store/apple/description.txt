@@ -19,7 +19,7 @@ MADE FOR WATCHING
 Full-screen playback with gestures: double-tap to skip, swipe to seek, and swipe for brightness and volume. Audio can keep playing in the background. Send what you are watching to an Apple TV or another AirPlay device.
 
 PRIVATE BY DESIGN
-No account. No sign-up. No analytics, no advertising, no tracking. Your history, resume points and settings stay on your device, unless you choose to sync them through a server of your own.
+No account. No sign-up. No analytics, no advertising, no tracking. Your history, resume points and settings stay on your device. Pair a second device and they stay the same on both, encrypted with a key only your devices have.
 
 INCLUDES NO CONTENT
 Dawn Player is a media player. It does not include, sell or provide any videos, channels, playlists or subscriptions, and it does not help you find any. It plays only files on your device and sources you add yourself. Only add sources you have the right to access.

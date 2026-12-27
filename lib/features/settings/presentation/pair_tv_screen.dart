@@ -6,12 +6,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/platform/television.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../data/cloud/cloud_providers.dart';
 import '../../../data/link/link_providers.dart';
 import '../../../data/providers.dart';
 import '../../../data/sources/playlist_source.dart' show SourceException;
 import '../../../data/sync/lan_pairing.dart';
 import '../../../data/sync/pairing_payload.dart';
 import '../../../data/sync/sync_providers.dart';
+import '../../../data/sync/sync_trigger.dart';
 import 'pair_scan_screen.dart';
 
 /// The sending side of pairing — the phone that is already set up.
@@ -70,11 +72,14 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
         await ref.read(savePreferencesProvider)(
             prefs.copyWith(titleLanguage: deviceTitleLanguage()));
       }
+      final cloud = ref.read(cloudSyncProvider);
+      await cloud.ensure();
       final payload = PairingPayload(
         deviceId: await link.deviceId(),
         deviceName: await thisDeviceName(television: television),
         state: await ref.read(sharedStateProvider).collect(),
         sync: config.isConfigured ? config : null,
+        cloud: await cloud.share(),
       );
       if (payload.playlistCount == 0) {
         setState(() {
@@ -92,6 +97,7 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
         payload: payload,
       );
       await link.addPeer(tv.copyWith(lastSyncAt: DateTime.now().toUtc()));
+      ref.read(syncTriggerProvider).ping();
       if (!mounted) return;
       setState(() {
         _done = 'Paired with ${tv.name}.';
@@ -237,10 +243,10 @@ class _PairTvScreenState extends ConsumerState<PairTvScreen> {
         ),
         const SizedBox(height: 24),
         Text(
-          'Your phone and TV need to be on the same Wi-Fi. Everything goes '
-          'straight to the TV over your home network, encrypted, and nothing '
-          'goes through the internet. That includes the passwords of your '
-          'playlists, so nothing has to be typed on the TV.',
+          'Your phone and TV need to be on the same Wi-Fi for this. Your '
+          'playlists and their passwords go straight to the TV, encrypted, so '
+          'nothing has to be typed there. After that the two stay the same, '
+          'also when one of them is off.',
           style: TextStyle(
               color: AppColors.textSecondary, fontSize: 12, height: 1.4),
         ),

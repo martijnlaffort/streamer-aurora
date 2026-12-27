@@ -116,8 +116,9 @@
 
   <h2 id="network-connections">Network connections the app makes</h2>
   <p>Dawn Player makes no network request you have not caused. There is no background reporting, no
-    heartbeat, no telemetry. Every destination below is either a server you configured or one you
-    asked the app to reach; two of the five are off unless you turn them on. In full:</p>
+    heartbeat, no telemetry. Every destination below is a server you configured, one you asked
+    the app to reach, or our own sync server, which only paired devices use. Four of the seven do
+    nothing until you turn them on or pair a device. In full:</p>
 
   <table class="doc-table">
     <thead>
@@ -156,8 +157,15 @@
           Remove the pairing in Settings to stop it</td>
         <td>Your playlists (including their passwords), watch history, My List and viewing
           settings, so both devices stay the same, and what you choose to play on the TV. Sent
-          directly from one device to the other over your home network, encrypted. Nothing passes
-          through the internet or through any server, ours or anyone else's.</td>
+          directly from one device to the other over your home network, encrypted.</td>
+      </tr>
+      <tr>
+        <td>Our sync server<br><code>aurora.laffort.nl</code></td>
+        <td>Only after you pair two devices, so one can pick up where the other left off when they
+          are not both on. Turn it off under Settings &rarr; Devices &amp; sync</td>
+        <td>The same things paired devices share, encrypted on your device with a key that only your
+          paired devices have. We store it and cannot read it. There is no account, name or email
+          address with it. Like any server, it sees the IP address a request comes from.</td>
       </tr>
       <tr>
         <td>Chromecast devices<br>(Android only)</td>
@@ -170,15 +178,16 @@
   </table>
 
   <p>Notably absent, deliberately: no advertising network, no analytics or attribution SDK, no crash
-    or performance reporting, no social login, and no server operated by us. The app's typefaces are
+    or performance reporting, and no social login. The app's typefaces are
     bundled inside it rather than fetched from a font CDN, so even rendering its own interface
     involves no third party.</p>
 
   <h2 id="data-we-collect">Data we collect</h2>
-  <p>None. We operate no servers that receive data from the app, so there is nothing for us to
-    collect, store, share, sell or lose. Because we hold no data about you, a request to access,
-    correct, export or delete &ldquo;your data&rdquo; has no subject — but the next section covers
-    how to erase everything the app holds locally.</p>
+  <p>None that we can read. If you pair two devices, our sync server keeps an encrypted copy of what
+    they share, so that one can pick it up while the other is off. The key is made on your devices
+    and never reaches us, and nothing with that copy says whose it is. We cannot look anything up in
+    it, share it or sell it. If you do not pair devices, or turn this off, we receive nothing at
+    all. The next section covers how to erase it.</p>
 
   <h2 id="deleting-your-data">Deleting your data</h2>
   <ul>
@@ -186,8 +195,12 @@
       local storage, including the credential store and the cached catalogue.</li>
     <li><strong>One source:</strong> Settings &rarr; Accounts &rarr; remove the account. Its
       credentials, catalogue and cached artwork go with it.</li>
-    <li><strong>Sync data:</strong> the sync server is one you supply, so deleting data there is
-      done on that server. We have no access to it.</li>
+    <li><strong>The encrypted copy on our sync server:</strong> Settings &rarr; Devices &amp; sync
+      &rarr; turn off &ldquo;Sync when a device is off&rdquo;. It is erased at once, for all your
+      paired devices. Unpairing your last device does the same. A copy that no device has used for
+      twelve months is erased as well.</li>
+    <li><strong>A sync server of your own:</strong> deleting data there is done on that server. We
+      have no access to it.</li>
   </ul>
 
   <h2>Children</h2>

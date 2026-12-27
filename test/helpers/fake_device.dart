@@ -1,3 +1,5 @@
+import 'package:dawnplayer/data/cloud/cloud_api.dart';
+import 'package:dawnplayer/data/cloud/cloud_sync.dart';
 import 'package:dawnplayer/data/link/link_service.dart';
 import 'package:dawnplayer/data/link/link_store.dart';
 import 'package:dawnplayer/data/link/remote_playback.dart';
@@ -10,6 +12,7 @@ import 'package:dawnplayer/data/repositories/watch_progress_repository.dart';
 import 'package:dawnplayer/data/sync/sync_config.dart' show SyncStateStore;
 import 'package:dawnplayer/domain/models/models.dart';
 
+import 'fake_cloud.dart';
 import 'test_support.dart';
 
 /// Paired devices kept in memory instead of the platform's secure storage.
@@ -45,8 +48,13 @@ class MemoryStamps implements SyncStateStore {
 /// A second device in the same process: its own database, settings, clock and
 /// link. What a phone is to a TV under test, or the other way round.
 class FakeDevice {
-  FakeDevice(String id, {required this.clock}) : store = MemoryLinkStore(id);
+  FakeDevice(String id, {required this.clock, this.cloudUrl})
+      : store = MemoryLinkStore(id);
 
+  /// Null for a version of the app that only knows the home network.
+  final String? cloudUrl;
+  final cloudStore = MemoryCloudStore();
+  bool playing = false;
   final MemoryLinkStore store;
   final DateTime Function() clock;
   final db = createTestDb();
@@ -67,7 +75,18 @@ class FakeDevice {
     preferences: preferences,
     stamps: stamps,
   );
+  late final CloudSync? cloud = switch (cloudUrl) {
+    null => null,
+    final url => CloudSync(
+        store: cloudStore,
+        api: CloudApi(baseUrl: url),
+        state: state,
+        isPlaying: () => playing,
+        clock: clock,
+      ),
+  };
   late final link = LinkService(
+    cloud: cloud,
     store: store,
     state: state,
     playback: playback,
@@ -82,6 +101,7 @@ class FakeDevice {
 
   Future<void> dispose() async {
     await link.dispose();
+    await cloud?.dispose();
     await db.close();
   }
 }

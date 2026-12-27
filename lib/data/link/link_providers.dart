@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../cloud/cloud_providers.dart';
 import '../providers.dart';
 import '../sync/sync_providers.dart' show syncConfigStoreProvider;
 import 'link_service.dart';
@@ -34,6 +35,10 @@ final linkServiceProvider = Provider<LinkService>((ref) {
     store: ref.watch(linkStoreProvider),
     state: ref.watch(sharedStateProvider),
     playback: ref.watch(remotePlaybackProvider),
+    cloud: ref.watch(cloudSyncProvider),
+    // The clock the edits are stamped with. "How far apart are our clocks" has
+    // to be about the same one.
+    clock: ref.watch(serverClockProvider).now,
   );
   ref.onDispose(service.dispose);
   return service;

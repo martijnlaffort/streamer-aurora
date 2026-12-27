@@ -107,7 +107,7 @@ class SharedState {
           for (final a in [...accounts]..sort((a, b) => a.id.compareTo(b.id)))
             if (isShareable(a)) accountToJson(a),
         ],
-      if (wanted('progress')) 'progress': await _collectProgress(),
+      if (wanted('progress')) 'progress': await collectProgress(),
       if (wanted('favorites'))
         'favorites': [
           for (final f in [...await _favorites.allRecords()]
@@ -139,8 +139,10 @@ class SharedState {
     };
   }
 
-  Future<List<List<Object?>>> _collectProgress() async {
-    final rows = await _progress.recentlyWatched(limit: _maxProgress);
+  /// The positions of the [limit] titles watched last.
+  Future<List<List<Object?>>> collectProgress(
+      {int limit = _maxProgress}) async {
+    final rows = await _progress.recentlyWatched(limit: limit);
     final out = <List<Object?>>[];
     for (final p in rows) {
       final key = parseContentKey(p.contentKey);
@@ -191,6 +193,98 @@ class SharedState {
           entry.key:
               sha256.convert(utf8.encode(jsonEncode(entry.value))).toString(),
       };
+
+  /// The fingerprint of one section's content. Nothing and an empty list are
+  /// the same thing here: there is no use in storing either.
+  static String digestOf(Object? content) =>
+      content == null || (content is List && content.isEmpty)
+          ? ''
+          : sha256.convert(utf8.encode(jsonEncode(content))).toString();
+
+  /// Two devices' content of one section as one: everything either has, and of
+  /// what both have, the newest. [a] wins a tie.
+  ///
+  /// The same rules as [merge], but on the content itself, for a place that
+  /// only stores it. It never leaves anything out that is in [a], so devices
+  /// that take turns end up with the same content and then stop, also when one
+  /// of them will not take over something the other keeps (a playlist deleted
+  /// on it, say).
+  static Object? union(String section, Object? a, Object? b, {int? limit}) {
+    if (section == 'preferences') return _unionPreferences(a, b);
+    final (
+      Object? Function(Object?) key,
+      int Function(Object?) stamp,
+      int width
+    ) = switch (section) {
+      // A playlist has no edit time: the first one stays, as in [merge].
+      'accounts' => (
+          (row) => row is Map ? row['id'] : null,
+          (row) => 0,
+          0
+        ),
+      'progress' => (_first, _stampAt(4), 6),
+      'favorites' => (_first, _stampAt(3), 4),
+      'overrides' => (
+          (row) => row is List && row.length > 2
+              ? '${row[0]}/${row[1]}/${row[2]}'
+              : null,
+          _stampAt(6),
+          7
+        ),
+      _ => throw ArgumentError.value(section, 'section'),
+    };
+    final rows = <String, Object?>{};
+    for (final list in [a, b]) {
+      if (list is! List) continue;
+      for (final row in list) {
+        final id = key(row);
+        if (id is! String || (row is List && row.length < width)) continue;
+        final other = rows[id];
+        if (other == null || stamp(row) > stamp(other)) {
+          rows[id] = section == 'progress' ? _keepSeries(row, other) : row;
+        } else if (section == 'progress') {
+          rows[id] = _keepSeries(other, row);
+        }
+      }
+    }
+    var out = rows.entries.toList();
+    final most = section == 'progress' ? limit ?? _maxProgress : null;
+    if (most != null && out.length > most) {
+      out.sort((x, y) {
+        final newest = stamp(y.value).compareTo(stamp(x.value));
+        return newest != 0 ? newest : x.key.compareTo(y.key);
+      });
+      out = out.sublist(0, most);
+    }
+    out.sort((x, y) => x.key.compareTo(y.key));
+    return [for (final row in out) row.value];
+  }
+
+  static Object? _first(Object? row) =>
+      row is List && row.isNotEmpty ? row[0] : null;
+
+  static int Function(Object?) _stampAt(int index) => (row) {
+        final at = row is List && row.length > index ? row[index] : null;
+        return at is int ? at : 0;
+      };
+
+  /// An episode's series is a fact, not an edit: known on one side, it is kept
+  /// whichever position is newer.
+  static Object? _keepSeries(Object? row, Object? other) =>
+      row is List && other is List && row[5] == null && other[5] != null
+          ? [...row]..[5] = other[5]
+          : row;
+
+  static Object? _unionPreferences(Object? a, Object? b) {
+    if (a is! Map) return b;
+    if (b is! Map) return a;
+    int changed(Map<dynamic, dynamic> p) =>
+        p['changed'] is int ? p['changed'] as int : 0;
+    final (newest, other) = changed(b) > changed(a) ? (b, a) : (a, b);
+    return newest['tmdb_key'] == null && other['tmdb_key'] != null
+        ? {...newest, 'tmdb_key': other['tmdb_key']}
+        : newest;
+  }
 
   /// Takes over everything in [incoming] that is newer than what is here.
   ///

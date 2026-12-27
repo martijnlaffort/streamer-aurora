@@ -11,6 +11,7 @@ class PairingPayload {
     required this.deviceName,
     required this.state,
     this.sync,
+    this.cloud,
   });
 
   /// The sending device, for the pairing that outlives this message.
@@ -23,6 +24,9 @@ class PairingPayload {
   /// The sender's own sync server, for the few people who run one.
   final SyncConfig? sync;
 
+  /// Where the sender syncs when the two are not both on; see CloudSync.
+  final Map<String, dynamic>? cloud;
+
   int get playlistCount => (state['accounts'] as List?)?.length ?? 0;
 
   Map<String, dynamic> toJson() => {
@@ -30,12 +34,13 @@ class PairingPayload {
         'state': state,
         if (sync != null)
           'sync': {'base_url': sync!.baseUrl, 'token': sync!.token},
+        'cloud': ?cloud,
       };
 
   static PairingPayload? fromJson(Map<String, dynamic> json) {
     final device = json['device'], state = json['state'], sync = json['sync'];
     if (device is! Map || state is! Map) return null;
-    final id = device['id'];
+    final id = device['id'], cloud = json['cloud'];
     if (id is! String) return null;
     return PairingPayload(
       deviceId: id,
@@ -48,6 +53,7 @@ class PairingPayload {
               enabled: true,
             )
           : null,
+      cloud: cloud is Map ? cloud.cast<String, dynamic>() : null,
     );
   }
 }

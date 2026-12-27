@@ -231,6 +231,11 @@ void main() {
     final other = FakeDevice(_tv ? 'the-phone' : 'the-tv',
         clock: () => DateTime.now().toUtc(), cloudUrl: cloudUrl);
     addTearDown(other.dispose);
+    if (real.isNotEmpty) {
+      _marker('LOG:using the sync server at $real');
+      // Leaves nothing behind there. Runs before the dispose above.
+      addTearDown(() => other.cloud!.turnOff());
+    }
     try {
       await (_tv
           ? _walkTv(tester, container, other)

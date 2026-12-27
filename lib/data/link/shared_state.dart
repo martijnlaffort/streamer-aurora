@@ -270,10 +270,11 @@ class SharedState {
 
   /// An episode's series is a fact, not an edit: known on one side, it is kept
   /// whichever position is newer.
-  static Object? _keepSeries(Object? row, Object? other) =>
-      row is List && other is List && row[5] == null && other[5] != null
-          ? [...row]..[5] = other[5]
-          : row;
+  static Object? _keepSeries(Object? row, Object? other) {
+    if (row is! List || other is! List) return row;
+    if (row[5] != null || other[5] == null) return row;
+    return [...row.take(5), other[5], ...row.skip(6)];
+  }
 
   static Object? _unionPreferences(Object? a, Object? b) {
     if (a is! Map) return b;

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:dawnplayer/data/cloud/cloud_store.dart';
 import 'package:dawnplayer/data/link/link_store.dart';
 import 'package:dawnplayer/data/link/shared_state.dart';
-import 'package:dawnplayer/data/repositories/catalog_overrides_repository.dart';
+import 'package:dawnplayer/data/db/app_database.dart' show OverrideScope;
 import 'package:dawnplayer/domain/models/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
